@@ -96,3 +96,17 @@ La guida MCP contiene gli strumenti e i comandi di registrazione. La guida di en
 30 processi hook su Linux x86_64, Node.js 26.15.0, contesto Git attivo e monitor desktop disattivato. Mediana 52,8 ms, p95 57 ms, massimo 57,8 ms. Worker RSS 64,4 MiB, supervisore RSS 63 MiB e CPU idle del worker 0,04%. In una prova di SIGKILL del worker il servizio è tornato disponibile in 811 ms. Le misure sono sperimentali e ripetibili con `npm run benchmark`.
 
 La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la migrazione da versioni precedenti e i limiti relativi alle evidenze degli agenti.
+
+## Incremento 0.4.0 — Progetti locali e monitoraggio live
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R10 | Attribuzione e persistenza | Gli eventi reali di Codex Desktop contenevano già il repository Git anche quando il report lasciava vuoto il progetto. Introdotta la proiezione `projectName` basata sul repository comune o sulla cartella di lavoro. I gruppi distinguono i percorsi omonimi e uniscono i worktree dello stesso repository. La scoperta di cartelle non Git rispetta le esclusioni e l'ordine degli eventi. |
+| R11 | Report e monitoraggio | `--by-project` e `groupBy: project` aggregano tutte le attività del progetto locale, preservando il conteggio cumulativo, il tempo trascorso e l'attribuzione Jira originale. `watch` usa le richieste diagnostiche e di report esistenti, aggiorna i secondi osservati e attende il daemon in caso di recupero. Le viste MCP e CSV espongono il nome locale senza i percorsi. |
+
+- 46 test core e CLI superati, inclusi i 2.500 scenari generativi. Due test nativi aggiuntivi superati con Claude Code e Codex tramite provider simulati su Node.js 24.24.0 e 26.15.0.
+- Coverage: linee 85,88%, diramazioni 70,67%, funzioni 87,03%. TypeScript, ESLint e audit npm superati.
+- Binario Linux con runtime Node.js 26 ufficiale verificato, incluse cartella senza Git, raggruppamento e vista live, hooks, SQLite, recupero dopo crash e MCP.
+- Prova effettiva nella chat Codex Desktop: il raggruppamento del consuntivo locale ha rilevato 9 minuti e 27 secondi cumulativi sul repository `wagliu-faticat` durante un campione di sviluppo, includendo il lavoro senza issue. I dati precedentemente registrati sono utilizzabili senza migrazione dello schema.
+- Il nome di una cartella non Git deriva dalla directory di lavoro comunicata dall'agente. È possibile consolidare le cartelle tramite regole di progetto per le rendicontazioni per chiave di progetto. Il monitor desktop richiede ancora un adapter finestra/idle funzionante in KDE/Wayland.
+- Verificato anche il pacchetto npm installato in un prefisso isolato. L'aggiornamento dell'installazione locale ha preservato il database, l'intento di recupero e lo storico. Il nuovo servizio systemd e il server MCP stdio hanno restituito il riepilogo per progetto con la sessione Desktop ancora attiva.

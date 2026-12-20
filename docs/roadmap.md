@@ -104,3 +104,7 @@ Completati server MCP stdio, assegnazioni di sessione, CLI doctor, lint, coverag
 ## Evoluzione 0.3.0
 
 Implementati riavvio automatico del worker, recupero del supervisore, intento persistente, rilevamento del reboot, replay in batch, recupero dei file temporanei e property-based test per intervalli concorrenti. Lo stop esplicito resta persistente. Le prove automatiche comprendono arresti forzati dei processi, avvii CLI concorrenti, replay del backlog e preservazione delle revisioni.
+
+## Evoluzione 0.4.0
+
+Rendicontazione per repository Git e cartella di lavoro, anche senza issue Jira, raggruppamenti locali via CLI e MCP, nome di progetto esportabile e vista `watch` con osservazioni e totali aggiornati periodicamente. La granularità visibile della CLI è di un secondo.

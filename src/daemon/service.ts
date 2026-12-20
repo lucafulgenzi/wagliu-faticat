@@ -159,12 +159,13 @@ export class Service {
         const corrections = this.store.corrections();
         const suggestions = new Map<string, { repository: string; project: string; count: number }>();
         for (const interval of this.activities()) {
-          if (!interval.repository || this.store.rules().some((rule) => rule.repository === interval.repository)) continue;
+          const repository = interval.repository ?? interval.worktree;
+          if (!repository || this.store.rules().some((rule) => rule.repository === repository)) continue;
           const entries = corrections.get(interval.id);
           const projects = new Set(entries?.map((edit) => edit.project).filter((value): value is string => Boolean(value)));
           for (const project of projects) {
-            const key = `${interval.repository}:${project}`;
-            const item = suggestions.get(key) ?? { repository: interval.repository, project, count: 0 };
+            const key = `${repository}:${project}`;
+            const item = suggestions.get(key) ?? { repository, project, count: 0 };
             item.count++;
             suggestions.set(key, item);
           }

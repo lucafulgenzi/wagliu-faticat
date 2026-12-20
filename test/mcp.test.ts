@@ -58,11 +58,17 @@ test("MCP stdio exposes summaries, paginated activities, session assignment and 
     assert.equal(summary.totalMs, 7200000);
     assert.equal(summary.elapsedMs, 3600000);
     assert.doesNotMatch(JSON.stringify(summary), /private\/company/);
+    const projects = await call(client, "get_timesheet", { ...opts, groupBy: "project" });
+    assert.equal((projects.rows as Record<string, unknown>[])[0]?.projectName, "repository");
+    assert.equal((projects.rows as Record<string, unknown>[])[0]?.totalMs, 7200000);
+    assert.equal(projects.totalMs, 7200000);
+    assert.doesNotMatch(JSON.stringify(projects), /private\/company/);
     const status = await call(client, "get_status");
     assert.equal(status.running, false);
     const listings = await call(client, "list_activities", { ...opts, needsReview: false, limit: 1 });
     assert.equal((listings.activities as unknown[]).length, 1);
     assert.equal(listings.nextOffset, 1);
+    assert.equal((listings.activities as Record<string, unknown>[])[0]?.projectName, "repository");
     assert.doesNotMatch(JSON.stringify(listings), /private\/company/);
     const sessions = await call(client, "list_sessions", opts);
     assert.equal((sessions.sessions as unknown[]).length, 2);

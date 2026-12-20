@@ -10,7 +10,7 @@ export function daemonUnavailable(error: unknown): boolean {
 }
 
 const readActions = new Set(["report", "approved", "sessions.list", "projects", "config.get", "status", "metrics"]);
-function interruptedTransport(error: unknown): boolean {
+export function interruptedTransport(error: unknown): boolean {
   return ["ECONNRESET", "EPIPE", "ETIMEDOUT"].includes((error as NodeJS.ErrnoException).code ?? "") || (error instanceof Error && /^(Daemon closed connection|Local daemon request timed out)$/.test(error.message));
 }
 

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { loadConfig, paths } from "../core/config.js";
 import type { Config } from "../core/config.js";
-import { csv, duration, period } from "../core/report.js";
+import { computeReport, csv, duration, period, projectName } from "../core/report.js";
 import type { Report } from "../core/report.js";
 import { normalizeHook, installHooks } from "../collectors/hooks.js";
 import type { AgentSource } from "../collectors/hooks.js";
@@ -17,6 +17,7 @@ import { callService as call, daemonStatus } from "../daemon/client.js";
 import { runDaemon, startDaemon, stopDaemon, supervise, setRecoveryIntent } from "../daemon/main.js";
 import { APP_VERSION } from "../core/runtime.js";
 import { startup } from "./startup.js";
+import { watch } from "./watch.js";
 
 const cli = fileURLToPath(import.meta.url);
 const help = `wagliu-faticat ${APP_VERSION} — local AI-aware time tracking
@@ -27,15 +28,16 @@ Usage:
   wagliu-faticat startup install|remove
   wagliu-faticat hooks install|remove claude|codex|all
   wagliu-faticat status [--json]
+  wagliu-faticat watch [--interval SECONDS] [--count N] [--by-project] [--json]
   wagliu-faticat sessions [--period today|week|month] [--date YYYY-MM-DD]
   wagliu-faticat session assign|clear <claude|codex> <session-id> [--issue APP-123] [--project APP] [--organization NAME]
   wagliu-faticat mcp [--read-only]
   wagliu-faticat mcp config [--read-only]
   wagliu-faticat doctor [--json]
-  wagliu-faticat today|week|month [--date YYYY-MM-DD] [--approved] [--json]
+  wagliu-faticat today|week|month [--date YYYY-MM-DD] [--approved] [--by-project] [--json]
   wagliu-faticat review [--period today|week|month] [--date YYYY-MM-DD] [--all] [--json]
   wagliu-faticat approve [--period today|week|month] [--date YYYY-MM-DD]
-  wagliu-faticat export [--period today|week|month] [--date YYYY-MM-DD] [--format csv|json] [--approved]
+  wagliu-faticat export [--period today|week|month] [--date YYYY-MM-DD] [--format csv|json] [--approved] [--by-project]
   wagliu-faticat assign <interval-id> [--issue APP-123] [--project APP] [--organization NAME]
   wagliu-faticat edit <interval-id> [--start TIMESTAMP] [--end TIMESTAMP]
   wagliu-faticat ignore|restore <interval-id>
@@ -62,13 +64,13 @@ function agentSources(value: string): AgentSource[] {
 }
 function showReport(report: Report): void {
   console.log(`Period: ${new Date(report.range.start).toLocaleDateString()} – ${new Date(report.range.end - 1).toLocaleDateString()}`);
-  console.table(report.rows.map((row) => ({ organization: row.organization ?? "—", project: row.project ?? "—", issue: row.issue ?? "—", human: duration(row.human), ai: duration(row.ai), waiting: duration(row.waiting), subagent: duration(row.subagent), total: duration(row.total) })));
+  console.table(report.rows.map((row) => ({ organization: row.organization ?? "—", project: row.project ?? row.projectName ?? "—", issue: row.issue ?? "—", human: duration(row.human), ai: duration(row.ai), waiting: duration(row.waiting), subagent: duration(row.subagent), total: duration(row.total) })));
   console.log(`Assigned: ${duration(report.totalMs)}  |  Unassigned: ${duration(report.unassignedMs)}  |  Elapsed: ${duration(report.elapsedMs)}  |  Review: ${report.reviewCount}`);
 }
 function showReview(report: Report, includeAll: boolean): void {
   const intervals = includeAll ? report.intervals : report.intervals.filter((item) => !item.excluded && (!item.issue || item.quality === "estimated" || item.confidence === "medium"));
   if (!intervals.length) { console.log("No activities need review. Use --all to inspect every interval."); return; }
-  console.table(intervals.map((item) => ({ id: item.id, start: new Date(item.start).toLocaleString(), end: new Date(item.end).toLocaleString(), issue: item.issue ?? item.project ?? "—", kind: item.kind, source: item.source, duration: duration(item.end - item.start), confidence: item.confidence, quality: item.quality, included: item.selected, candidates: item.candidates.map((candidate) => `${candidate.key}(${candidate.source})`).join(", ") })));
+  console.table(intervals.map((item) => ({ id: item.id, start: new Date(item.start).toLocaleString(), end: new Date(item.end).toLocaleString(), project: item.project ?? projectName(item) ?? "—", issue: item.issue ?? "—", kind: item.kind, source: item.source, duration: duration(item.end - item.start), confidence: item.confidence, quality: item.quality, included: item.selected, candidates: item.candidates.map((candidate) => `${candidate.key}(${candidate.source})`).join(", ") })));
 }
 
 async function hook(args: string[]): Promise<void> {
@@ -116,6 +118,7 @@ async function main(args: string[]): Promise<void> {
     date: { type: "string" }, period: { type: "string", default: "today" }, json: { type: "boolean" }, approved: { type: "boolean" },
     format: { type: "string", default: "csv" }, issue: { type: "string" }, project: { type: "string" }, organization: { type: "string" },
     at: { type: "string" }, first: { type: "string" }, second: { type: "string" }, start: { type: "string" }, end: { type: "string" },
+    interval: { type: "string" }, count: { type: "string" }, "by-project": { type: "boolean" },
     agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, "read-only": { type: "boolean" }, all: { type: "boolean" },
   } });
   const [command, sub, third, fourth] = positionals;
@@ -160,6 +163,7 @@ async function main(args: string[]): Promise<void> {
       if (sub === "install" && third !== "claude") console.log("Review and trust the new Codex hooks using /hooks in Codex.");
       return;
     case "status": json(await daemonStatus(location)); return;
+    case "watch": await watch(location, { interval: values.interval, count: values.count, json: values.json, byProject: values["by-project"] }); return;
     case "mcp": {
       const { serveMcp, mcpConfiguration } = await import("../mcp/server.js");
       if (sub === "config") json({ mcpServers: { "wagliu-faticat": mcpConfiguration(location, cli, values["read-only"]) } });
@@ -187,7 +191,8 @@ async function main(args: string[]): Promise<void> {
       const range = timeRange(command === "review" || command === "export" ? values.period : command);
       const result = await call(location, values.approved ? "approved" : "report", range) as Report | { report: Report } | null;
       if (!result) throw new Error("No approved consuntivo for this period");
-      const report = "report" in result ? result.report : result;
+      const base = "report" in result ? result.report : result;
+      const report = values["by-project"] ? computeReport(base.intervals, base.range, base.policy, "project") : base;
       if (command === "export") {
         if (values.format === "csv") process.stdout.write(csv(report));
         else if (values.format === "json") json(report);
@@ -213,7 +218,8 @@ async function main(args: string[]): Promise<void> {
       if (!sub) json(await call(location, "projects"));
       else {
         const repositoryPath = resolve(required(third, "Repository"));
-        const repository = gitContext(repositoryPath).repository ?? repositoryPath;
+        const context = gitContext(repositoryPath);
+        const repository = context.repository ?? context.worktree ?? repositoryPath;
         if (sub === "set") json(await call(location, "project.set", { repository, project: required(fourth, "Project"), pathPrefix: values.path, organization: values.organization }));
         else if (sub === "remove") json(await call(location, "project.remove", { repository, pathPrefix: values.path }));
         else throw new Error("Choose projects set or remove");

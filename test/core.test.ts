@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { defaults, paths } from "../src/core/config.js";
 import { validateEvent } from "../src/core/events.js";
 import { reconstruct } from "../src/core/intervals.js";
-import { applyCorrections, computeReport, period } from "../src/core/report.js";
+import { applyCorrections, computeReport, csv, period } from "../src/core/report.js";
 import type { ActivityEvent, Candidate, EventType } from "../src/core/types.js";
 import { normalizeHook, installHooks } from "../src/collectors/hooks.js";
 import { gitContext } from "../src/collectors/git.js";
@@ -49,6 +49,68 @@ test("parallel sessions on the same issue remain independent", () => {
   assert.equal(data.totalMs, 2 * hour);
   assert.equal(data.elapsedMs, hour);
   assert.equal(data.rows.length, 1);
+});
+
+test("unnumbered activities remain grouped by repository or folder, and project totals include numbered work", () => {
+  const first = { repository: "/workspace/repo-a/.git", worktree: "/workspace/repo-a" };
+  const linked = { repository: first.repository, worktree: "/worktrees/feature" };
+  const folder = { worktree: "/workspace/project-b" };
+  const another = { worktree: "/another/project-b" };
+  const activities = [first, linked, folder, another, { ...first, candidates: [candidate] }, { ...folder, candidates: [candidate] }].flatMap((context, index) => [
+    event("turn.started", 0, { ...context, session: `session-${index}` }), event("turn.completed", hour, { session: `session-${index}` }),
+  ]);
+  const data = report(activities);
+  assert.equal(data.totalMs, 2 * hour);
+  assert.equal(data.unassignedMs, 4 * hour);
+  assert.equal(data.elapsedMs, hour);
+  assert.equal(data.rows.find((row) => row.projectName === "repo-a")?.total, 2 * hour);
+  assert.equal(data.rows.filter((row) => row.projectName === "project-b").length, 2);
+  assert.equal(data.rows.find((row) => row.issue === "APP-123")?.total, 2 * hour);
+  const grouped = computeReport(data.intervals, data.range, data.policy, "project");
+  assert.equal(grouped.rows.length, 3);
+  assert.equal(grouped.rows.find((row) => row.projectName === "repo-a")?.total, 3 * hour);
+  assert.deepEqual(grouped.rows.filter((row) => row.projectName === "project-b").map((row) => row.total).sort(), [hour, 2 * hour]);
+  assert.equal(grouped.totalMs, data.totalMs);
+  assert.equal(grouped.unassignedMs, data.unassignedMs);
+  assert.equal(grouped.elapsedMs, data.elapsedMs);
+  assert.match(csv(grouped), /project_name/);
+  assert.doesNotMatch(csv(grouped), /\/workspace|\/another/);
+  const assigned = computeReport(applyCorrections(reconstruct(activities).intervals, [{ repository: folder.worktree, project: "APP" }], new Map()), data.range, defaults.policy);
+  assert.ok(assigned.rows.some((row) => row.project === "APP" && !row.issue && row.total === hour));
+});
+
+test("non-Git working folders are collected, excluded and available for desktop context", () => {
+  const { directory, cleanup } = temporary();
+  try {
+    mkdirSync(join(directory, "local-project"));
+    const folder = realpathSync(join(directory, "local-project"));
+    const context = gitContext(folder);
+    assert.equal(context.worktree, folder);
+    assert.equal(context.repository, undefined);
+    const input = { hook_event_name: "UserPromptSubmit", session_id: "folder", cwd: folder, prompt: "local development" };
+    const observed = normalizeHook("codex", input, defaults, start)!;
+    assert.equal(observed.worktree, folder);
+    assert.equal(normalizeHook("codex", input, { ...defaults, excludedPaths: [folder] }, start), undefined);
+    const store = new Store(":memory:");
+    try {
+      store.ingest(observed);
+      assert.deepEqual(store.workspaces(), [{ repository: undefined, worktree: folder }]);
+      const later = { ...observed, id: randomUUID(), at: start + minute, repository: join(folder, ".git") };
+      store.ingest(later);
+      store.ingest({ ...observed, id: randomUUID(), at: start - minute });
+      assert.equal(store.workspaces()[0]?.repository, later.repository);
+    } finally { store.close(); }
+  } finally { cleanup(); }
+});
+
+test("desktop samples from different non-Git project folders do not merge", () => {
+  const first = { source: "desktop" as const, worktree: "/workspace/project-a", app: "Editor" };
+  const second = { ...first, worktree: "/workspace/project-b" };
+  const data = report([
+    event("human.active", 0, first), event("human.active", 15000, first),
+    event("human.active", 30000, second), event("human.active", 45000, second), event("human.idle", 60000, second),
+  ]);
+  assert.deepEqual(data.rows.map((row) => [row.projectName, row.human]), [["project-a", 30000], ["project-b", 30000]]);
 });
 
 test("session duration and tool observations do not inflate turn duration", () => {

@@ -79,6 +79,8 @@ Una sessione aperta per 60 minuti può contenere tre turni di 10, 15 e 10 minuti
 
 La struttura supporta un progetto con più repository, un repository associato a più progetti e attività prive di issue. La chiave Jira è contestualizzata nell'istanza o nell'organizzazione per evitare collisioni tra clienti. Atlassian documenta la composizione della chiave a partire dal progetto e da un numero. [Documentazione Jira](https://support.atlassian.com/jira-service-management-cloud/docs/work-with-requests-and-issues-in-jira-cloud-products/)
 
+Nella proiezione 0.4.0, l'identità di progetto locale usa il repository comune Git o la cartella di lavoro normalizzata per attività senza Git. I consuntivi possono essere aggregati per tale identità, anche in presenza di issue differenti. Il campo `projectName` contiene il nome locale per la visualizzazione. La chiave di progetto Jira resta facoltativa; gli snapshot approvati conservano i dati e i totali della revisione originale.
+
 Il dettaglio di chiavi esterne, indici, migrazioni e serializzazione viene completato dopo lo spike tecnico. L'ID degli eventi è univoco. Le relazioni devono permettere di ricostruire l'origine delle durate e conservare una revisione approvata anche in seguito alla rielaborazione degli intervalli.
 
 ## Politica temporale

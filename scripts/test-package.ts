@@ -28,6 +28,7 @@ try {
   execFileSync(executable, ["daemon", "start"], { env, stdio: "ignore" });
   const online = await client.callTool({ name: "get_status", arguments: {} });
   assert.equal((online.structuredContent as { running?: boolean } | undefined)?.running, true);
+  assert.equal(JSON.parse(execFileSync(executable, ["watch", "--count", "1", "--by-project", "--json"], { env, encoding: "utf8" })).state, "running");
   execFileSync(executable, ["daemon", "stop"], { env, stdio: "ignore" });
   console.log("Installed npm package smoke test passed, including MCP stdio");
 } finally {

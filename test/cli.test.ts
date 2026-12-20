@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { APP_VERSION } from "../src/core/runtime.js";
 
 const cli = fileURLToPath(new URL("../src/cli/main.js", import.meta.url));
 
@@ -58,7 +60,7 @@ test("offline CLI supports project rules, manual corrections and session assignm
   const run = (args: string[], input?: string): string => execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", env, input, timeout: 15000 });
   try {
     assert.match(run(["--help"]), /mcp/);
-    assert.equal(run(["--version"]).trim(), "0.3.0");
+    assert.equal(run(["--version"]).trim(), APP_VERSION);
     run(["config", "set", "policy.waiting", "true"]);
     run(["projects", "set", "/tmp/repo", "APP", "--path", "api", "--organization", "customer"]);
     assert.equal(JSON.parse(run(["projects"])).rules[0].pathPrefix, "api");
@@ -86,4 +88,57 @@ test("offline CLI supports project rules, manual corrections and session assignm
     run(["purge", "--all"]);
     assert.equal(JSON.parse(run(["today", "--date", "2026-12-20", "--json"])).totalMs, 0);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("watch shows observed concurrent work and daily totals without starting a stopped daemon", async () => {
+  const home = mkdtempSync(join(tmpdir(), "wagliu-watch-"));
+  const env = { ...process.env, WAGLIU_HOME: home };
+  const run = (args: string[], input?: string): string => execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", env, input, timeout: 15000 });
+  const hook = (session: string, name: string) => run(["hook", "codex"], JSON.stringify({ hook_event_name: name, session_id: session, turn_id: "turn", prompt: "WF-123 PRIVATE-FIXTURE" }));
+  const readWatch = () => JSON.parse(run(["watch", "--count", "1", "--json"]));
+  try {
+    const stopped = readWatch();
+    assert.equal(stopped.state, "stopped");
+    assert.equal(stopped.totals, undefined);
+    assert.equal(JSON.parse(run(["status"])).running, false);
+    assert.throws(() => run(["watch", "--interval", "0", "--count", "1"]), /Interval must be an integer/);
+    run(["config", "set", "monitorHuman", "false"]);
+    run(["daemon", "start"]);
+    hook("watch-first", "UserPromptSubmit");
+    hook("watch-second", "UserPromptSubmit");
+    await delay(350);
+    hook("watch-first", "PostToolUse");
+    hook("watch-second", "PostToolUse");
+
+    const observed = readWatch();
+    assert.equal(observed.state, "running");
+    assert.equal(observed.active.length, 2);
+    assert.ok(observed.active.every((item: { issue: string; observedMs: number; stale: boolean }) => item.issue === "WF-123" && item.observedMs > 0 && !item.stale));
+    assert.equal(observed.totals.rows.length, 1);
+    assert.equal(observed.totals.rows[0].issue, "WF-123");
+    assert.ok(observed.totals.assignedMs > observed.totals.elapsedMs);
+    assert.doesNotMatch(JSON.stringify(observed), /PRIVATE-FIXTURE/);
+
+    hook("watch-first", "Stop");
+    const samples = run(["watch", "--count", "2", "--interval", "1", "--json"]).trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(samples.length, 2);
+    assert.ok(samples.every((sample) => sample.active.length === 1));
+    assert.ok(samples.every((sample) => sample.active[0].observedMs === samples[0].active[0].observedMs));
+    assert.match(run(["watch", "--count", "1"]), /WF-123/);
+    hook("watch-second", "Stop");
+    assert.equal(readWatch().active.length, 0);
+    const folder = join(home, "non-git-project");
+    mkdirSync(folder);
+    for (const name of ["UserPromptSubmit", "Stop"]) run(["hook", "codex"], JSON.stringify({ hook_event_name: name, session_id: "folder", turn_id: "turn", cwd: folder, prompt: "work without an issue" }));
+    const byProject = JSON.parse(run(["today", "--by-project", "--json"]));
+    assert.ok(byProject.rows.some((row: { projectName?: string; total: number }) => row.projectName === "non-git-project" && row.total > 0));
+    assert.match(run(["today"]), /non-git-project/);
+    assert.match(run(["watch", "--count", "1", "--by-project"]), /non-git-project/);
+    assert.match(run(["today"]), /\d+h \d{2}m \d{2}s/);
+    run(["daemon", "stop"]);
+    assert.equal(readWatch().state, "stopped");
+    assert.equal(JSON.parse(run(["status"])).running, false);
+  } finally {
+    try { run(["daemon", "stop"]); } finally { rmSync(home, { recursive: true, force: true }); }
+  }
 });

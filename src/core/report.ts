@@ -1,4 +1,5 @@
 import { validIssue } from "./events.js";
+import { basename, dirname } from "node:path";
 import type { Assignment, Correction, CountingPolicy, Interval, ProjectRule, Range, ResolvedInterval } from "./types.js";
 
 export function period(kind: "today" | "week" | "month", date?: string): Range {
@@ -31,7 +32,7 @@ export function assignment(input: Assignment): Assignment {
 }
 
 function resolveInterval(interval: Interval, rules: ProjectRule[], sessionAssignments: ReadonlyMap<string, Assignment>): ResolvedInterval {
-  const rule = rules.filter((item) => item.repository === interval.repository && (!item.pathPrefix || interval.directory === item.pathPrefix || interval.directory?.startsWith(`${item.pathPrefix}/`)))
+  const rule = rules.filter((item) => item.repository === (interval.repository ?? interval.worktree) && (!item.pathPrefix || interval.directory === item.pathPrefix || interval.directory?.startsWith(`${item.pathPrefix}/`)))
     .sort((a, b) => (b.pathPrefix?.length ?? 0) - (a.pathPrefix?.length ?? 0))[0];
   const sessionAssignment = sessionAssignments.get(`${interval.source}:${interval.session}`);
   if (sessionAssignment) return { ...interval, ...assignment(sessionAssignment), organization: sessionAssignment.organization ?? rule?.organization, confidence: "confirmed", selected: false };
@@ -80,37 +81,57 @@ export function elapsed(intervals: { start: number; end: number }[]): number {
   return total;
 }
 
-export type ReportRow = { issue?: string; project?: string; organization?: string; human: number; ai: number; waiting: number; subagent: number; total: number };
-export type Report = { range: Range; timezone: string; policy: CountingPolicy; rows: ReportRow[]; intervals: ResolvedInterval[]; elapsedMs: number; totalMs: number; unassignedMs: number; reviewCount: number };
+export function projectName(interval: Pick<Interval, "repository" | "worktree">): string | undefined {
+  if (!interval.repository) return interval.worktree ? basename(interval.worktree) || undefined : undefined;
+  const name = basename(interval.repository) === ".git" ? basename(dirname(interval.repository)) : basename(interval.repository).replace(/\.git$/, "");
+  return name || undefined;
+}
 
-export function computeReport(intervals: ResolvedInterval[], range: Range, policy: CountingPolicy): Report {
+export type ReportRow = { issue?: string; project?: string; organization?: string; projectName?: string; human: number; ai: number; waiting: number; subagent: number; total: number };
+export type Report = { range: Range; timezone: string; policy: CountingPolicy; rows: ReportRow[]; intervals: ResolvedInterval[]; elapsedMs: number; totalMs: number; unassignedMs: number; reviewCount: number };
+export type ReportGrouping = "issue" | "project";
+
+export function computeReport(intervals: ResolvedInterval[], range: Range, policy: CountingPolicy, groupBy: ReportGrouping = "issue"): Report {
   const clipped = intervals.filter((item) => item.start < range.end && item.end > range.start).map((item) => ({
     ...item, start: Math.max(item.start, range.start), end: Math.min(item.end, range.end), selected: !item.excluded && policy[item.kind],
   }));
   const grouped = new Map<string, ReportRow>();
+  let totalMs = 0;
+  let unassignedMs = 0;
   for (const interval of clipped) {
-    const key = JSON.stringify([interval.organization, interval.project, interval.issue]);
-    const row = grouped.get(key) ?? { organization: interval.organization, project: interval.project, issue: interval.issue, human: 0, ai: 0, waiting: 0, subagent: 0, total: 0 };
+    // When no explicit project or issue is known, keep independent repositories and folders separate.
+    const repository = groupBy === "project" || (!interval.project && !interval.issue) ? interval.repository ?? interval.worktree : undefined;
+    const project = groupBy === "project" && repository ? undefined : interval.project;
+    const issue = groupBy === "project" ? undefined : interval.issue;
+    const key = JSON.stringify([interval.organization, project, issue, repository]);
+    const row = grouped.get(key) ?? {
+      organization: interval.organization, project, issue,
+      projectName: repository ? projectName(interval) : undefined, human: 0, ai: 0, waiting: 0, subagent: 0, total: 0,
+    };
     const duration = interval.end - interval.start;
     row[interval.kind] += duration;
-    if (interval.selected) row.total += duration;
+    if (interval.selected) {
+      row.total += duration;
+      if (interval.issue) totalMs += duration;
+      else unassignedMs += duration;
+    }
     grouped.set(key, row);
   }
-  const rows = [...grouped.values()].sort((a, b) => (a.organization ?? "").localeCompare(b.organization ?? "") || (a.issue ?? "~").localeCompare(b.issue ?? "~"));
+  const rows = [...grouped.values()].sort((a, b) => (a.organization ?? "").localeCompare(b.organization ?? "") || (a.issue ?? "~").localeCompare(b.issue ?? "~")
+    || (a.project ?? a.projectName ?? "").localeCompare(b.project ?? b.projectName ?? ""));
   return {
     range, timezone: range.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, policy, rows, intervals: clipped, elapsedMs: elapsed(clipped),
-    totalMs: rows.filter((row) => row.issue).reduce((sum, row) => sum + row.total, 0),
-    unassignedMs: rows.filter((row) => !row.issue).reduce((sum, row) => sum + row.total, 0),
+    totalMs, unassignedMs,
     reviewCount: clipped.filter((interval) => !interval.excluded && (!interval.issue || interval.quality === "estimated" || interval.confidence === "medium")).length,
   };
 }
 
 export function duration(ms: number): string {
-  const minutes = Math.round(ms / 60000);
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
 export function csv(report: Report): string {
   const field = (value: string | number | undefined): string => `"${String(value ?? "").replace(/^([=+@-])/, "'$1").replace(/"/g, '""')}"`;
-  return ["organization,project,issue,human_seconds,ai_seconds,waiting_seconds,subagent_seconds,total_seconds", ...report.rows.map((row) => [row.organization, row.project, row.issue, row.human / 1000, row.ai / 1000, row.waiting / 1000, row.subagent / 1000, row.total / 1000].map(field).join(","))].join("\n") + "\n";
+  return ["organization,project,issue,human_seconds,ai_seconds,waiting_seconds,subagent_seconds,total_seconds,project_name", ...report.rows.map((row) => [row.organization, row.project, row.issue, row.human / 1000, row.ai / 1000, row.waiting / 1000, row.subagent / 1000, row.total / 1000, row.projectName].map(field).join(","))].join("\n") + "\n";
 }

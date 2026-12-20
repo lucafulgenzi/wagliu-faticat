@@ -70,7 +70,7 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
   for (const event of unique.sort((a, b) => a.at - b.at || priority(a) - priority(b))) {
     if (event.source === "desktop") {
       if (event.type === "human.active") {
-        const sameContext = human && human.interval.session === event.session && human.interval.app === event.app && human.interval.repository === event.repository
+        const sameContext = human && human.interval.session === event.session && human.interval.app === event.app && human.interval.repository === event.repository && human.interval.worktree === event.worktree
           && JSON.stringify(human.interval.candidates) === JSON.stringify(event.candidates);
         if (human && (desktopEpoch(human.interval.session) !== desktopEpoch(event.session) || event.at - human.lastAt > sampleSeconds * 2000)) closeHuman(human.lastAt, "desktop collector resumed after gap");
         else if (human && !sameContext) closeHuman(event.at, "sampled desktop activity");

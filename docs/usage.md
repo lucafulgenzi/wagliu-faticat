@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.3.0
+# Guida operativa — wagliu-faticat 0.4.0
 
 ## Installazione locale
 
@@ -10,7 +10,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.3.0.tgz
+npm install -g ./wagliu-faticat-0.4.0.tgz
 wagliu-faticat --help
 ```
 
@@ -57,9 +57,17 @@ wagliu-faticat month
 wagliu-faticat review
 wagliu-faticat review --all
 wagliu-faticat today --date 2026-12-20 --json
+wagliu-faticat today --by-project
+wagliu-faticat week --by-project --json
+wagliu-faticat watch --by-project
+wagliu-faticat watch --interval 5 --count 3 --json
 ```
 
 Le colonne umano, AI, attesa e subagente mostrano i tempi separati. Il totale applica la politica di conteggio. Le esecuzioni concorrenti indipendenti si sommano anche sulla stessa issue. Il tempo trascorso è calcolato dall'unione degli intervalli.
+
+Con `--by-project` il report aggrega tutte le attività del repository Git o, se Git è assente, della cartella di lavoro ricevuta dall'agente. I worktree dello stesso repository confluiscono nello stesso gruppo. Il nome locale compare in `projectName` nel JSON e in `project_name` nel CSV. Anche il report ordinario mostra il nome locale per le attività prive di chiave progetto o issue. Quando non è disponibile un repository, due cartelle con lo stesso nome e percorsi diversi restano gruppi distinti. La chiave Jira continua a essere opzionale per valutare il tempo di progetto.
+
+`watch` aggiorna ogni cinque secondi le attività aperte, il tempo osservato, lo stato della coda e il riepilogo giornaliero. Gli intervalli aperti crescono fino all'ultima evidenza ricevuta. `Ctrl+C` chiude la vista; `--interval` modifica la frequenza e `--count` consente un numero finito di campioni. In modalità `--json` ogni campione è una singola riga JSON. La vista segue il daemon durante il recupero e non avvia il monitoraggio quando è fermo.
 
 Le attività con attribuzione incerta, stimate o senza issue sono evidenziate nella revisione. Per assegnare, correggere o suddividere un intervallo usare l'identificativo esposto da `review`.
 
@@ -96,6 +104,8 @@ wagliu-faticat projects remove /workspace/gestionale --path packages/api
 ```
 
 Un riferimento a una issue può provenire da prompt, branch, commit recente o finestra. Solo i riferimenti necessari vengono conservati. I conflitti e le attività associate solamente a un progetto possono essere corretti durante la revisione.
+
+Le regole `projects set` possono identificare anche una cartella senza Git. In quel caso si usa la cartella di lavoro esatta, normalizzata sul filesystem. Se l'agente non comunica alcuna cartella, l'attività rimane senza contesto di progetto.
 
 ## Configurazione e privacy
 

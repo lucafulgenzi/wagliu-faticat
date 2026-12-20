@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { computeReport, period } from "../core/report.js";
+import { computeReport, period, projectName } from "../core/report.js";
 import type { Report } from "../core/report.js";
 import type { Paths } from "../core/config.js";
 import { loadConfig } from "../core/config.js";
@@ -28,7 +28,7 @@ const sessionInput = { source: z.enum(["claude", "codex"]), sessionId: z.string(
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const localWrite = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
-type ReportInput = { period: "today" | "week" | "month"; date?: string; approved?: boolean; issue?: string; organization?: string };
+type ReportInput = { period: "today" | "week" | "month"; date?: string; approved?: boolean; issue?: string; organization?: string; groupBy?: "issue" | "project" };
 type Approval = { id: number; approvedAt: number; report: Report };
 
 function result(value: Record<string, unknown>) {
@@ -43,7 +43,7 @@ async function getReport(location: Paths, input: ReportInput): Promise<{ report:
   if (!data) throw new Error("No approved timesheet for this period. Request a draft or approve the period explicitly.");
   const approval = "report" in data ? { id: data.id, approvedAt: data.approvedAt } : undefined;
   const report = "report" in data ? data.report : data;
-  const filtered = input.issue || input.organization ? computeReport(report.intervals.filter((item) => (!input.issue || item.issue === input.issue.toUpperCase()) && (!input.organization || item.organization === input.organization)), report.range, report.policy) : report;
+  const filtered = input.issue || input.organization || input.groupBy === "project" ? computeReport(report.intervals.filter((item) => (!input.issue || item.issue === input.issue.toUpperCase()) && (!input.organization || item.organization === input.organization)), report.range, report.policy, input.groupBy) : report;
   return { report: filtered, approval };
 }
 
@@ -52,7 +52,7 @@ function summarize(report: Report, limit: number, offset: number): Record<string
     range: report.range, timezone: report.timezone, durationUnit: "milliseconds", policy: report.policy,
     totalMs: report.totalMs, unassignedMs: report.unassignedMs, elapsedMs: report.elapsedMs, reviewCount: report.reviewCount,
     rows: report.rows.slice(offset, offset + limit).map((row) => ({
-      issue: row.issue, project: row.project, organization: row.organization,
+      issue: row.issue, project: row.project, organization: row.organization, projectName: row.projectName,
       humanMs: row.human, aiMs: row.ai, waitingMs: row.waiting, subagentMs: row.subagent, totalMs: row.total,
     })), totalRows: report.rows.length, offset,
     nextOffset: offset + limit < report.rows.length ? offset + limit : null,
@@ -62,7 +62,7 @@ function summarize(report: Report, limit: number, offset: number): Record<string
 function visibleActivity(item: ResolvedInterval) {
   return {
     intervalId: item.id, source: item.source, sessionId: item.session, start: new Date(item.start).toISOString(), end: new Date(item.end).toISOString(),
-    durationMs: item.end - item.start, kind: item.kind, issue: item.issue, project: item.project, organization: item.organization,
+    durationMs: item.end - item.start, kind: item.kind, issue: item.issue, project: item.project, organization: item.organization, projectName: projectName(item),
     confidence: item.confidence, quality: item.quality, selected: item.selected, excluded: item.excluded ?? false, candidates: item.candidates,
   };
 }
@@ -78,8 +78,8 @@ export function createMcpServer(location: Paths, readOnlyMode = false): McpServe
   });
 
   server.registerTool("get_timesheet", {
-    description: "Prepare or retrieve a daily, weekly or monthly timesheet. Optionally filter by Jira issue and organization or request its last approved revision. Durations are milliseconds.",
-    inputSchema: { ...periodInput, ...pagination, approved: z.boolean().default(false), issue: assignmentInput.issue, organization: assignmentInput.organization },
+    description: "Prepare or retrieve a daily, weekly or monthly timesheet. Optionally group by repository/project folder, filter by Jira issue and organization or request its last approved revision. Durations are milliseconds.",
+    inputSchema: { ...periodInput, ...pagination, approved: z.boolean().default(false), issue: assignmentInput.issue, organization: assignmentInput.organization, groupBy: z.enum(["issue", "project"]).default("issue") },
     annotations: readOnly,
   }, async (input) => {
     const { report, approval } = await getReport(location, input);

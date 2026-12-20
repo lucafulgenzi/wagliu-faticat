@@ -61,7 +61,7 @@ export class Store {
       if (existing?.body !== JSON.stringify(event)) throw new Error("Event ID reused with different content");
     } else {
       this.db.prepare("INSERT INTO event_streams(session, first_at, last_at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET first_at=MIN(first_at,excluded.first_at), last_at=MAX(last_at,excluded.last_at)").run(session, event.at, event.at);
-      if (event.source !== "desktop" && event.repository && event.worktree) this.db.prepare("INSERT INTO worktrees(worktree,repository,last_at) VALUES (?,?,?) ON CONFLICT(worktree) DO UPDATE SET repository=excluded.repository,last_at=MAX(last_at,excluded.last_at)").run(event.worktree, event.repository, event.at);
+      if (event.source !== "desktop" && event.worktree) this.db.prepare("INSERT INTO worktrees(worktree,repository,last_at) VALUES (?,?,?) ON CONFLICT(worktree) DO UPDATE SET repository=excluded.repository,last_at=excluded.last_at WHERE excluded.last_at>=worktrees.last_at").run(event.worktree, event.repository ?? "", event.at);
     }
     return result.changes === 1;
   }
@@ -174,7 +174,7 @@ export class Store {
   removeRule(repository: string, prefix = ""): void { this.db.prepare("DELETE FROM project_rules WHERE repository = ? AND path_prefix = ?").run(repository, prefix); }
 
   workspaces(): WorkspaceContext[] {
-    return this.db.prepare("SELECT repository, worktree FROM worktrees ORDER BY last_at DESC LIMIT 200").all().map((row) => ({ repository: String(row.repository), worktree: String(row.worktree) }));
+    return this.db.prepare("SELECT repository, worktree FROM worktrees ORDER BY last_at DESC LIMIT 200").all().map((row) => ({ repository: String(row.repository) || undefined, worktree: String(row.worktree) }));
   }
 
   backup(destination: string): void {

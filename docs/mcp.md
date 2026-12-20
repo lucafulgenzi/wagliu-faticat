@@ -19,7 +19,7 @@ La registrazione è separata dall'installazione degli hook e mantiene i normali 
 
 | Tool | Funzione |
 |---|---|
-| `get_timesheet` | Riepilogo giornaliero, settimanale o mensile, anche filtrato per issue e organizzazione. Può recuperare la revisione approvata. |
+| `get_timesheet` | Riepilogo giornaliero, settimanale o mensile, anche filtrato per issue e organizzazione. Con `groupBy: "project"` aggrega per repository/cartella. Può recuperare la revisione approvata. |
 | `list_activities` | Elenco paginato degli intervalli, delle associazioni e delle evidenze. Restituisce gli ID utilizzabili per le correzioni. |
 | `list_sessions` | Elenco paginato delle sessioni Claude Code e Codex, con identificativi e assegnazioni di sessione. |
 | `get_status` | Stato del daemon, monitoraggio, pausa, attività correnti e retention. |
@@ -30,7 +30,7 @@ La registrazione è separata dall'installazione degli hook e mantiene i normali 
 
 La modalità di sola lettura espone i primi quattro strumenti. Le assegnazioni manuali di singoli intervalli prevalgono su quelle di sessione, che a loro volta prevalgono sulle inferenze automatiche. Le revisioni approvate in precedenza restano disponibili con i valori originali. I tool di scrittura descrivono esplicitamente la necessità di una richiesta dell'utente. L'approvazione è locale, senza invio di worklog a Jira.
 
-Le durate restituite utilizzano millisecondi, con intervalli indicati in timestamp ISO UTC. Le aggregazioni utilizzano la timezone locale del server. I risultati contengono i metadati necessari e omettono percorsi di repository, titoli di finestre e testi integrali dei prompt.
+Le durate restituite utilizzano millisecondi, con intervalli indicati in timestamp ISO UTC. Le aggregazioni utilizzano la timezone locale del server. Il campo `projectName` identifica il repository o la cartella con il solo nome locale. I risultati contengono i metadati necessari e omettono percorsi di repository, titoli di finestre e testi integrali dei prompt.
 
 ## Esempi di richieste agli agenti
 
