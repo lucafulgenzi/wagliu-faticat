@@ -1,0 +1,30 @@
+{
+  "name": "wagliu-faticat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first time tracking for human and AI development activity",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "wagliu-faticat": "dist/src/cli/main.js"
+  },
+  "files": [
+    "dist/src",
+    "README.md",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/core.test.js dist/test/cli.test.js",
+    "prepack": "npm run build",
+    "test:agents": "npm run build && WAGLIU_NATIVE_TESTS=1 node --test dist/test/agent-native.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT"
+}

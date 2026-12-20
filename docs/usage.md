@@ -1,0 +1,132 @@
+# Guida operativa — wagliu-faticat 0.1.0
+
+## Installazione locale
+
+Requisiti principali: Node.js 24+, npm e Git. I comandi sono pensati per Linux e macOS.
+
+Dal repository:
+
+```bash
+npm ci
+npm run build
+npm pack
+npm install -g ./wagliu-faticat-0.1.0.tgz
+wagliu-faticat --help
+```
+
+In alternativa si può invocare direttamente `node dist/src/cli/main.js`.
+
+## Configurazione degli agenti e daemon
+
+`wagliu-faticat setup` rileva Claude Code e Codex, aggiunge i propri hook alle configurazioni utente esistenti e avvia il daemon. Si può scegliere un solo agente tramite `--agent claude` oppure `--agent codex`. `--no-start` configura gli hook senza avviare il daemon. Per Codex, la revisione e fiducia degli hook tramite `/hooks` sono richieste dal client quando applicabile.
+
+L'avvio automatico al login è opzionale tramite `wagliu-faticat startup install` o `setup --autostart`. Su Linux viene predisposto un servizio systemd utente, quando disponibile. Su macOS viene predisposta una LaunchAgent. La configurazione viene attivata secondo i meccanismi della piattaforma. Se il gestore di avvio utente è indisponibile si può usare l'avvio manuale.
+
+| Comando | Comportamento |
+|---|---|
+| `wagliu-faticat daemon start` | Avvia il monitoraggio locale. |
+| `wagliu-faticat daemon stop` | Arresta il daemon. I successivi hook possono accodare metadati fino al prossimo avvio o operazione offline. |
+| `wagliu-faticat pause` / `resume` | Sospende o riprende la raccolta, inclusi gli hook. |
+| `wagliu-faticat status` | Mostra disponibilità del daemon, sessioni e capacità del monitor desktop. |
+| `wagliu-faticat hooks remove all` | Rimuove esclusivamente gli hook gestiti dall'applicazione. |
+| `wagliu-faticat startup remove` | Rimuove l'avvio automatico gestito dall'applicazione. |
+
+I comandi di consultazione, correzione e configurazione funzionano anche con daemon fermo, attraverso la stessa esclusione del writer locale. Consultare lo storico non riavvia automaticamente i collettori.
+
+## Monitoraggio umano
+
+Per impostazione predefinita il monitor desktop è abilitato all'avvio del daemon. Si può disabilitare anticipatamente con `wagliu-faticat config set monitorHuman false`.
+
+| Ambiente | Adapter implementati | Dipendenze o limitazioni |
+|---|---|---|
+| Linux X11 | `xprop` per finestra e `xprintidle` per inattività | Strumenti disponibili nell'ambiente desktop. |
+| Linux Wayland | KWin tramite `kdotool`, idle tramite Mutter DBus quando disponibile, oppure `swayidle` | La copertura dipende dal compositor e dagli strumenti installati. [kdotool](https://github.com/jinliu/kdotool), [swayidle](https://github.com/swaywm/swayidle) |
+| macOS | `osascript` per applicazione/finestra e `ioreg` per idle | L'OS può richiedere permessi di accessibilità/automazione. Da verificare su macchina macOS reale. |
+| ActivityWatch | Lettura opzionale delle ultime attività window/AFK dal server locale | Abilitazione con `wagliu-faticat config set activityWatch true`. Richiede watcher funzionanti sul dispositivo. |
+
+`status` indica esplicitamente se finestra e inattività sono osservabili. Quando non esiste un segnale di inattività attendibile, il collector evita di inferire presenza umana. Gli hook degli agenti continuano a funzionare indipendentemente dal monitoraggio grafico.
+
+## Rendicontazione e revisione
+
+```bash
+wagliu-faticat today
+wagliu-faticat week
+wagliu-faticat month
+wagliu-faticat review
+wagliu-faticat review --all
+wagliu-faticat today --date 2026-12-20 --json
+```
+
+Le colonne umano, AI, attesa e subagente mostrano i tempi separati. Il totale applica la politica di conteggio. Le esecuzioni concorrenti indipendenti si sommano anche sulla stessa issue. Il tempo trascorso è calcolato dall'unione degli intervalli.
+
+Le attività con attribuzione incerta, stimate o senza issue sono evidenziate nella revisione. Per assegnare, correggere o suddividere un intervallo usare l'identificativo esposto da `review`.
+
+```bash
+wagliu-faticat assign INTERVAL_ID --issue APP-123
+wagliu-faticat assign INTERVAL_ID --project APP --organization cliente-a
+wagliu-faticat edit INTERVAL_ID --end 2026-12-20T11:30:00+01:00
+wagliu-faticat split INTERVAL_ID --at 2026-12-20T10:30:00+01:00 --first APP-123 --second APP-456
+wagliu-faticat ignore INTERVAL_ID
+wagliu-faticat restore INTERVAL_ID
+wagliu-faticat add --start 2026-12-20T14:00:00+01:00 --end 2026-12-20T15:00:00+01:00 --issue APP-789
+```
+
+Per approvare una revisione immutabile e ottenere un file utilizzabile per la rendicontazione manuale su Jira:
+
+```bash
+wagliu-faticat approve
+wagliu-faticat today --approved
+wagliu-faticat export --approved --format csv > consuntivo.csv
+wagliu-faticat export --approved --format json > consuntivo.json
+```
+
+I comandi `review`, `approve` ed `export` accettano `--period today|week|month` e `--date YYYY-MM-DD`. L'approvazione conserva una revisione del consuntivo con politica di conteggio, intervalli e durate. Nuovi eventi e correzioni possono modificare la proposta corrente lasciando disponibile il precedente snapshot approvato.
+
+## Progetti e monorepo
+
+Le associazioni possono essere impostate per repository e sottodirectory, ciascuna con eventuale organizzazione. Sono disponibili suggerimenti quando le correzioni ripetute indicano lo stesso progetto.
+
+```bash
+wagliu-faticat projects
+wagliu-faticat projects set /workspace/gestionale GEST --organization cliente-a
+wagliu-faticat projects set /workspace/gestionale API --path packages/api --organization cliente-a
+wagliu-faticat projects remove /workspace/gestionale --path packages/api
+```
+
+Un riferimento a una issue può provenire da prompt, branch, commit recente o finestra. Solo i riferimenti necessari vengono conservati. I conflitti e le attività associate solamente a un progetto possono essere corretti durante la revisione.
+
+## Configurazione e privacy
+
+```bash
+wagliu-faticat config
+wagliu-faticat config set idleSeconds 300
+wagliu-faticat config set policy.ai true
+wagliu-faticat config set policy.waiting false
+wagliu-faticat config set policy.subagent true
+wagliu-faticat config set excludedApps '["Personal Browser"]'
+wagliu-faticat config set excludedPaths '["/workspace/private-project"]'
+```
+
+I valori iniziali contano tempo umano, AI e subagenti indipendenti, mantenendo il tempo di attesa come metrica separata. L'inattività predefinita è di 300 secondi, il campionamento desktop avviene ogni 15 secondi e le durate umane risultano stimate.
+
+I dati locali si trovano in `$XDG_STATE_HOME/wagliu-faticat` (equivalente predefinito `~/.local/state/wagliu-faticat`) su Linux e in `~/Library/Application Support/wagliu-faticat` su macOS. Per un archivio alternativo si può impostare `WAGLIU_HOME` prima di invocare la CLI. Integrazioni installate e daemon fanno riferimento al percorso configurato.
+
+## Conservazione e backup
+
+La conservazione è illimitata per impostazione predefinita. Il mantenimento dello storico non richiede alcuna configurazione aggiuntiva.
+
+```bash
+wagliu-faticat retention
+wagliu-faticat retention unlimited
+wagliu-faticat retention 90
+wagliu-faticat prune
+wagliu-faticat backup ./wagliu-backup.sqlite
+```
+
+La scadenza opzionale riguarda gli eventi elementari, con conservazione degli eventi ancora necessari a ricostruire sessioni a cavallo del limite. Le revisioni approvate e le correzioni manuali vengono mantenute. Con la conservazione illimitata non vengono eseguite cancellazioni automatiche. Il backup tramite SQLite genera una copia coerente del database in un nuovo file, senza sovrascrivere file esistenti. Le preferenze di configurazione sono conservate separatamente nel file `config.json`.
+
+`wagliu-faticat purge --all` elimina esplicitamente lo storico locale, comprese le revisioni e le regole memorizzate, e svuota gli eventi in coda. Prima di usarlo, valutare un backup. Per impedire la raccolta di nuovi eventi in seguito alla cancellazione è possibile mettere in pausa il monitoraggio.
+
+## Licenza
+
+MIT. Il pacchetto è installabile localmente, mentre la pubblicazione su un registry è separata dall'installazione e dallo sviluppo.

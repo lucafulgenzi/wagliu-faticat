@@ -1,0 +1,147 @@
+import { DatabaseSync } from "node:sqlite";
+import { closeSync, openSync, chmodSync, unlinkSync, existsSync, lstatSync } from "node:fs";
+import { validateEvent } from "../core/events.js";
+import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext } from "../core/types.js";
+
+export class Store {
+  private readonly db: DatabaseSync;
+
+  constructor(file: string) {
+    if (file !== ":memory:") {
+      if (existsSync(file) && !lstatSync(file).isFile()) throw new Error("Unsafe SQLite file path");
+      closeSync(openSync(file, "a", 0o600));
+      chmodSync(file, 0o600);
+    }
+    this.db = new DatabaseSync(file);
+    const version = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+    if (version > 3) { this.db.close(); throw new Error("Database requires a newer version of wagliu-faticat"); }
+    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS events_at ON events(at);
+      CREATE INDEX IF NOT EXISTS events_session ON events(session, at);
+      CREATE TABLE IF NOT EXISTS corrections (interval_id TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS correction_history (id INTEGER PRIMARY KEY, interval_id TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_rules (repository TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS manual_intervals (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS approvals (id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, created_at INTEGER NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS event_streams (session TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS event_streams_last_at ON event_streams(last_at);
+      CREATE TABLE IF NOT EXISTS worktrees (worktree TEXT PRIMARY KEY, repository TEXT NOT NULL, last_at INTEGER NOT NULL);
+      PRAGMA user_version = 3;`);
+    try {
+      if (version < 2) this.db.exec("INSERT OR REPLACE INTO event_streams SELECT session, MIN(at), MAX(at) FROM events GROUP BY session");
+      if (version < 3) this.db.exec(`ALTER TABLE project_rules RENAME TO project_rules_legacy;
+        CREATE TABLE project_rules (repository TEXT NOT NULL, path_prefix TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(repository, path_prefix));
+        INSERT INTO project_rules(repository,path_prefix,body) SELECT repository,'',body FROM project_rules_legacy;
+        DROP TABLE project_rules_legacy;`);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); this.db.close(); throw error; }
+  }
+
+  ingest(input: unknown): boolean {
+    const event = validateEvent(input);
+    const session = `${event.source}:${event.session}`;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare("INSERT INTO events(id, at, session, body) VALUES(?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").run(event.id, event.at, session, JSON.stringify(event));
+      if (result.changes === 0) {
+        const existing = this.db.prepare("SELECT body FROM events WHERE id = ?").get(event.id);
+        if (existing?.body !== JSON.stringify(event)) throw new Error("Event ID reused with different content");
+      } else {
+        this.db.prepare("INSERT INTO event_streams(session, first_at, last_at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET first_at=MIN(first_at,excluded.first_at), last_at=MAX(last_at,excluded.last_at)").run(session, event.at, event.at);
+        if (event.source !== "desktop" && event.repository && event.worktree) this.db.prepare("INSERT INTO worktrees(worktree,repository,last_at) VALUES (?,?,?) ON CONFLICT(worktree) DO UPDATE SET repository=excluded.repository,last_at=MAX(last_at,excluded.last_at)").run(event.worktree, event.repository, event.at);
+      }
+      this.db.exec("COMMIT");
+      return result.changes === 1;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  events(range?: Range): ActivityEvent[] {
+    const rows = range ? this.db.prepare("SELECT e.body FROM event_streams s JOIN events e ON e.session = s.session WHERE (s.first_at <= ? AND s.last_at >= ?) OR s.session = 'desktop:control' ORDER BY e.at, e.rowid").all(range.end, range.start)
+      : this.db.prepare("SELECT body FROM events ORDER BY at, rowid").all();
+    return rows.map((row) => JSON.parse(String(row.body)) as ActivityEvent);
+  }
+
+  eventTime(id: string): number | undefined {
+    const row = this.db.prepare("SELECT at FROM events WHERE id = ?").get(id);
+    return row ? Number(row.at) : undefined;
+  }
+
+  corrections(): Map<string, Correction[]> {
+    return new Map(this.db.prepare("SELECT interval_id, body FROM corrections").all().map((row) => [String(row.interval_id), JSON.parse(String(row.body)) as Correction[]]));
+  }
+
+  correct(id: string, corrections: Correction[]): void {
+    const body = JSON.stringify(corrections);
+    const time = Date.now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("INSERT INTO correction_history(interval_id, body, updated_at) VALUES (?, ?, ?)").run(id, body, time);
+      this.db.prepare("INSERT INTO corrections(interval_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT(interval_id) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at").run(id, body, time);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  rules(): ProjectRule[] {
+    return this.db.prepare("SELECT body FROM project_rules ORDER BY repository,path_prefix").all().map((row) => JSON.parse(String(row.body)) as ProjectRule);
+  }
+
+  setRule(rule: ProjectRule): void {
+    this.db.prepare("INSERT INTO project_rules(repository, path_prefix, body) VALUES (?, ?, ?) ON CONFLICT(repository,path_prefix) DO UPDATE SET body=excluded.body").run(rule.repository, rule.pathPrefix ?? "", JSON.stringify(rule));
+  }
+
+  removeRule(repository: string, prefix = ""): void { this.db.prepare("DELETE FROM project_rules WHERE repository = ? AND path_prefix = ?").run(repository, prefix); }
+
+  workspaces(): WorkspaceContext[] {
+    return this.db.prepare("SELECT repository, worktree FROM worktrees ORDER BY last_at DESC LIMIT 200").all().map((row) => ({ repository: String(row.repository), worktree: String(row.worktree) }));
+  }
+
+  backup(destination: string): void {
+    closeSync(openSync(destination, "wx", 0o600));
+    try { this.db.prepare("VACUUM INTO ?").run(destination); }
+    catch (error) { unlinkSync(destination); throw error; }
+  }
+
+  manual(): Interval[] { return this.db.prepare("SELECT body FROM manual_intervals").all().map((row) => JSON.parse(String(row.body)) as Interval); }
+  addManual(interval: Interval, assignment: Assignment): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("INSERT INTO manual_intervals(id, body) VALUES (?, ?)").run(interval.id, JSON.stringify(interval));
+      const body = JSON.stringify([assignment]);
+      const time = Date.now();
+      this.db.prepare("INSERT INTO corrections(interval_id, body, updated_at) VALUES (?, ?, ?)").run(interval.id, body, time);
+      this.db.prepare("INSERT INTO correction_history(interval_id, body, updated_at) VALUES (?, ?, ?)").run(interval.id, body, time);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  approve(range: Range, snapshot: unknown): number {
+    return Number(this.db.prepare("INSERT INTO approvals(start, end, created_at, body) VALUES (?, ?, ?, ?)").run(range.start, range.end, Date.now(), JSON.stringify(snapshot)).lastInsertRowid);
+  }
+
+  approval(range: Range): unknown | undefined {
+    const row = this.db.prepare("SELECT id, created_at, body FROM approvals WHERE start = ? AND end = ? ORDER BY id DESC LIMIT 1").get(range.start, range.end);
+    return row ? { id: row.id, approvedAt: row.created_at, report: JSON.parse(String(row.body)) } : undefined;
+  }
+
+  prune(cutoff: number): number {
+    // Preserve all events of sessions crossing the cutoff, so their intervals remain reconstructible.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const removed = Number(this.db.prepare("DELETE FROM events WHERE at < ? AND (session LIKE 'desktop:%' OR session IN (SELECT session FROM event_streams WHERE last_at < ?)) AND (session <> 'desktop:control' OR NOT EXISTS (SELECT 1 FROM event_streams s WHERE s.session NOT LIKE 'desktop:%' AND s.first_at <= events.at AND s.last_at >= ?))").run(cutoff, cutoff, cutoff).changes);
+      if (removed) {
+        this.db.exec("DELETE FROM event_streams WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.session = event_streams.session)");
+        this.db.prepare("UPDATE event_streams SET first_at = (SELECT MIN(at) FROM events WHERE events.session = event_streams.session) WHERE session LIKE 'desktop:%' AND first_at < ?").run(cutoff);
+      }
+      this.db.exec("COMMIT");
+      return removed;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  purge(): void {
+    this.db.exec("BEGIN IMMEDIATE; DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);");
+  }
+
+  close(): void { this.db.close(); }
+}

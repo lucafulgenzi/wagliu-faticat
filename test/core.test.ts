@@ -1,0 +1,299 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { defaults, paths } from "../src/core/config.js";
+import { validateEvent } from "../src/core/events.js";
+import { reconstruct } from "../src/core/intervals.js";
+import { applyCorrections, computeReport, period } from "../src/core/report.js";
+import type { ActivityEvent, Candidate, EventType } from "../src/core/types.js";
+import { normalizeHook, installHooks } from "../src/collectors/hooks.js";
+import { gitContext } from "../src/collectors/git.js";
+import { Store } from "../src/storage/store.js";
+import { deliver, drain } from "../src/daemon/queue.js";
+import { Service } from "../src/daemon/service.js";
+
+const minute = 60000;
+const hour = 60 * minute;
+const start = Date.UTC(2026, 11, 20, 9);
+const candidate: Candidate = { key: "APP-123", source: "prompt" };
+function event(type: EventType, offset: number, options: Partial<ActivityEvent> = {}): ActivityEvent {
+  return { id: randomUUID(), version: 1, source: "claude", session: "session", type, at: start + offset, candidates: [], ...options };
+}
+function report(events: ActivityEvent[]) {
+  return computeReport(applyCorrections(reconstruct(events).intervals, [], new Map()), { start, end: start + 24 * hour }, defaults.policy);
+}
+function temporary(): { directory: string; cleanup: () => void } {
+  const directory = mkdtempSync(join(tmpdir(), "wagliu-test-"));
+  return { directory, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
+}
+
+test("eight hours of parallel sessions yield sixteen cumulative hours", () => {
+  const data = report([
+    event("turn.started", 0, { candidates: [candidate], session: "first" }),
+    event("turn.started", 0, { candidates: [{ key: "APP-456", source: "prompt" }], session: "second", source: "codex" }),
+    event("turn.completed", 8 * hour, { session: "first" }),
+    event("turn.completed", 8 * hour, { session: "second", source: "codex" }),
+  ]);
+  assert.equal(data.totalMs, 16 * hour);
+  assert.equal(data.elapsedMs, 8 * hour);
+  assert.equal(data.rows.length, 2);
+});
+
+test("parallel sessions on the same issue remain independent", () => {
+  const data = report([event("turn.started", 0, { candidates: [candidate] }), event("turn.started", 0, { source: "codex", candidates: [candidate] }), event("turn.completed", hour), event("turn.completed", hour, { source: "codex" })]);
+  assert.equal(data.totalMs, 2 * hour);
+  assert.equal(data.elapsedMs, hour);
+  assert.equal(data.rows.length, 1);
+});
+
+test("session duration and tool observations do not inflate turn duration", () => {
+  const data = report([event("session.started", 0), event("turn.started", minute, { candidates: [candidate] }), event("tool.started", 3 * minute), event("tool.completed", 5 * minute), event("turn.completed", 11 * minute), event("session.ended", hour)]);
+  assert.equal(data.totalMs, 10 * minute);
+});
+
+test("waiting and subagents are independently measured", () => {
+  const data = report([event("turn.started", 0, { candidates: [candidate] }), event("permission.requested", 10 * minute), event("activity.resumed", 30 * minute), event("agent.started", 30 * minute, { agent: "child", candidates: [candidate] }), event("agent.completed", 35 * minute, { agent: "child" }), event("turn.completed", 40 * minute)]);
+  const row = data.rows[0]!;
+  assert.equal(row.ai, 20 * minute);
+  assert.equal(row.waiting, 20 * minute);
+  assert.equal(row.subagent, 5 * minute);
+  assert.equal(row.total, 25 * minute);
+});
+
+test("missing stop uses last observed signal, marked estimated", () => {
+  const data = report([event("turn.started", 0, { candidates: [candidate] }), event("tool.completed", 5 * minute)]);
+  assert.equal(data.totalMs, 5 * minute);
+  assert.equal(data.intervals[0]?.quality, "estimated");
+});
+
+test("pausing terminates open activity and avoids charging the gap", () => {
+  const data = report([event("turn.started", 0, { candidates: [candidate] }), event("monitor.paused", 5 * minute, { source: "desktop" }), event("turn.completed", 60 * minute)]);
+  assert.equal(data.totalMs, 5 * minute);
+});
+
+test("conflicting candidates stay unresolved, with manually assignable splits", () => {
+  const intervals = reconstruct([event("turn.started", 0, { candidates: [candidate, { source: "branch", key: "APP-456" }] }), event("turn.completed", hour)]).intervals;
+  const original = intervals[0]!;
+  assert.equal(applyCorrections(intervals, [], new Map())[0]?.confidence, "conflict");
+  const edits = new Map([[original.id, [{ issue: "APP-123", start, end: start + 15 * minute }, { issue: "APP-456", start: start + 15 * minute, end: start + hour }]]]);
+  const resolved = applyCorrections(intervals, [], edits);
+  assert.equal(resolved.length, 2);
+  assert.equal(resolved[0]?.issue, "APP-123");
+  assert.equal(resolved[1]?.issue, "APP-456");
+  assert.equal(computeReport(resolved, { start, end: start + hour }, defaults.policy).totalMs, hour);
+});
+
+test("project mapping preserves project-only activity", () => {
+  const intervals = reconstruct([event("turn.started", 0, { repository: "/repo/.git" }), event("turn.completed", hour)]).intervals;
+  const resolved = applyCorrections(intervals, [{ repository: "/repo/.git", project: "APP", organization: "client" }], new Map());
+  assert.equal(resolved[0]?.project, "APP");
+  assert.equal(resolved[0]?.issue, undefined);
+  assert.equal(resolved[0]?.organization, "client");
+});
+
+test("desktop samples coalesce and do not bridge an idle gap", () => {
+  const samples = [event("human.active", 0, { source: "desktop", app: "Terminal" }), event("human.active", 15000, { source: "desktop", app: "Terminal" }), event("human.idle", 30000, { source: "desktop" }), event("human.active", hour, { source: "desktop", app: "Terminal" }), event("human.active", hour + 15000, { source: "desktop", app: "Terminal" })];
+  const reconstructed = reconstruct(samples);
+  assert.equal(reconstructed.intervals.length, 2);
+  assert.equal(reconstructed.intervals.reduce((sum, item) => sum + item.end - item.start, 0), 45000);
+});
+
+test("report clips intervals at a local calendar boundary", () => {
+  const day = period("today", "2026-12-20");
+  const data = computeReport(applyCorrections(reconstruct([event("turn.started", 0, { at: day.start - hour, candidates: [candidate] }), event("turn.completed", 0, { at: day.start + hour })]).intervals, [], new Map()), day, defaults.policy);
+  assert.equal(data.totalMs, hour);
+  assert.throws(() => period("today", "2026-02-31"));
+});
+
+test("normalization only retains sanitized prompt references", () => {
+  const secret = "private-source-secret";
+  const input = { hook_event_name: "UserPromptSubmit", session_id: "s", turn_id: "t", prompt: `Implement APP-123 with ${secret}`, tool_input: { command: secret }, transcript_path: secret };
+  const normalized = normalizeHook("codex", input, defaults, start);
+  assert.equal(normalized?.candidates[0]?.key, "APP-123");
+  assert.equal(normalized?.type, "turn.started");
+  assert.ok(!JSON.stringify(normalized).includes(secret));
+  assert.ok(!JSON.stringify(validateEvent({ ...normalized, prompt: secret })).includes(secret));
+  assert.equal(normalizeHook("codex", input, { ...defaults, paused: true }), undefined);
+});
+
+test("SQLite ingestion is idempotent and persists a revision", () => {
+  const temp = temporary();
+  try {
+    const location = paths(temp.directory);
+    let store = new Store(location.database);
+    const first = event("turn.started", 0, { candidates: [candidate] });
+    assert.equal(store.ingest(first), true);
+    assert.equal(store.ingest(first), false);
+    assert.throws(() => store.ingest({ ...first, at: first.at + 1 }), /reused/);
+    store.ingest(event("turn.completed", hour));
+    let service = new Service(store, location);
+    const time = { start, end: start + 8 * hour };
+    service.handle({ action: "approve", data: time });
+    store.close();
+    store = new Store(location.database);
+    assert.equal(store.events().length, 2);
+    const approval = store.approval(time) as { report: { totalMs: number } };
+    assert.equal(approval.report.totalMs, hour);
+    assert.equal((service = new Service(store, location)).handle({ action: "prune" }) instanceof Object, true);
+    store.close();
+  } finally { temp.cleanup(); }
+});
+
+test("hook installation is repeatable and preserves existing hooks and settings", () => {
+  const temp = temporary();
+  try {
+    const location = paths(temp.directory);
+    const settings = join(temp.directory, "agent.json");
+    const existing = { extra: true, hooks: { Stop: [{ matcher: "custom", hooks: [{ type: "command", command: "my-hook" }] }] } };
+    writeFileSync(settings, JSON.stringify(existing));
+    installHooks("claude", location, "/tmp/wagliu path/cli.js", false, settings);
+    const first = readFileSync(settings, "utf8");
+    installHooks("claude", location, "/tmp/wagliu path/cli.js", false, settings);
+    assert.equal(readFileSync(settings, "utf8"), first);
+    installHooks("claude", location, "/tmp/wagliu path/cli.js", true, settings);
+    assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), existing);
+  } finally { temp.cleanup(); }
+});
+
+test("queue survives unavailable daemon and deduplicates replay", async () => {
+  const temp = temporary();
+  try {
+    const location = paths(temp.directory);
+    const data = event("turn.started", 0);
+    await deliver(location, data);
+    const store = new Store(location.database);
+    assert.equal(drain(location, store), 1);
+    await deliver(location, data);
+    assert.equal(drain(location, store), 1);
+    assert.equal(store.events().length, 1);
+    store.close();
+  } finally { temp.cleanup(); }
+});
+
+test("Git context distinguishes worktrees and shares repository identity", () => {
+  const temp = temporary();
+  try {
+    const repo = join(temp.directory, "repo");
+    mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
+    git("init", "-b", "main");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial");
+    const checkout = join(temp.directory, "checkout");
+    git("worktree", "add", "-b", "feature/APP-123", checkout);
+    const primary = gitContext(repo);
+    const secondary = gitContext(checkout);
+    assert.equal(primary.repository, secondary.repository);
+    assert.notEqual(primary.worktree, secondary.worktree);
+    assert.equal(secondary.candidates[0]?.key, "APP-123");
+  } finally { temp.cleanup(); }
+});
+
+test("duplicate start for a native turn preserves original start and subagents inherit issue context", () => {
+  const data = report([
+    event("turn.started", 0, { source: "codex", turn: "t1", candidates: [candidate] }),
+    event("turn.started", minute, { source: "codex", turn: "t1", candidates: [candidate] }),
+    event("agent.started", 2 * minute, { source: "codex", turn: "t1", agent: "child" }),
+    event("agent.completed", 5 * minute, { source: "codex", turn: "t1", agent: "child" }),
+    event("turn.completed", 10 * minute, { source: "codex", turn: "t1" }),
+  ]);
+  assert.equal(data.totalMs, 13 * minute);
+  assert.equal(data.rows[0]?.subagent, 3 * minute);
+});
+
+test("session closure without Stop does not extrapolate inactive hours", () => {
+  const data = report([event("turn.started", 0, { candidates: [candidate] }), event("tool.completed", 5 * minute), event("session.ended", 6 * hour)]);
+  assert.equal(data.totalMs, 5 * minute);
+  assert.equal(data.intervals[0]?.quality, "estimated");
+});
+
+test("range queries retain pause boundaries and exclude unrelated historical streams", () => {
+  const store = new Store(":memory:");
+  try {
+    store.ingest(event("turn.started", 0, { candidates: [candidate] }));
+    store.ingest(event("monitor.paused", minute, { source: "desktop", session: "control" }));
+    store.ingest(event("turn.completed", hour));
+    store.ingest(event("turn.started", 0, { session: "unrelated" }));
+    store.ingest(event("turn.completed", minute, { session: "unrelated" }));
+    const ranged = store.events({ start: start + 30 * minute, end: start + 2 * hour });
+    assert.equal(ranged.length, 3);
+    const data = computeReport(applyCorrections(reconstruct(ranged).intervals, [], new Map()), { start: start + 30 * minute, end: start + 2 * hour }, defaults.policy);
+    assert.equal(data.totalMs, 0);
+  } finally { store.close(); }
+});
+
+test("finite retention removes completed old sessions while keeping approved snapshots", () => {
+  const store = new Store(":memory:");
+  try {
+    store.ingest(event("turn.started", 0, { candidates: [candidate], session: "old" }));
+    store.ingest(event("turn.completed", minute, { session: "old" }));
+    store.ingest(event("turn.started", 0, { session: "crossing" }));
+    store.ingest(event("turn.completed", 3 * hour, { session: "crossing" }));
+    store.approve({ start, end: start + minute }, { duration: minute });
+    assert.equal(store.prune(start + hour), 2);
+    assert.deepEqual(store.events().map((item) => item.session), ["crossing", "crossing"]);
+    assert.ok(store.approval({ start, end: start + minute }));
+    assert.equal(store.events({ start, end: start + hour }).length, 2);
+  } finally { store.close(); }
+});
+
+test("monorepo rules select the most specific directory and persist multiple mappings", () => {
+  const store = new Store(":memory:");
+  try {
+    store.setRule({ repository: "/repo/.git", project: "APP" });
+    store.setRule({ repository: "/repo/.git", pathPrefix: "packages/api", project: "API" });
+    store.setRule({ repository: "/repo/.git", pathPrefix: "packages/web", project: "WEB" });
+    const intervals = reconstruct([event("turn.started", 0, { repository: "/repo/.git", directory: "packages/api/src" }), event("turn.completed", hour)]).intervals;
+    assert.equal(applyCorrections(intervals, store.rules(), new Map())[0]?.project, "API");
+    assert.equal(store.rules().length, 3);
+  } finally { store.close(); }
+});
+
+test("manual duration edits can move an interval to a different reporting period; ignored intervals stay visible", () => {
+  const temp = temporary();
+  try {
+    const location = paths(temp.directory);
+    const store = new Store(location.database);
+    const service = new Service(store, location);
+    const first = event("turn.started", 0, { candidates: [candidate] });
+    store.ingest(first);
+    store.ingest(event("turn.completed", hour));
+    const id = `${first.id}:ai`;
+    service.handle({ action: "edit", data: { id, start: start + 25 * hour, end: start + 26 * hour } });
+    const corrected = service.handle({ action: "report", data: { start: start + 24 * hour, end: start + 48 * hour } }) as { totalMs: number };
+    assert.equal(corrected.totalMs, hour);
+    service.handle({ action: "ignore", data: { id } });
+    const ignored = service.handle({ action: "report", data: { start, end: start + hour } }) as { totalMs: number; intervals: unknown[] };
+    assert.equal(ignored.totalMs, 0);
+    assert.equal(ignored.intervals.length, 1);
+    service.handle({ action: "restore", data: { id } });
+    assert.equal((service.handle({ action: "report", data: { start, end: start + hour } }) as { totalMs: number }).totalMs, hour);
+    const backup = join(temp.directory, "backup.sqlite");
+    service.handle({ action: "backup", data: { destination: backup } });
+    const copied = new Store(backup);
+    assert.equal(copied.events().length, 2);
+    copied.close();
+    service.handle({ action: "purge", data: { all: true } });
+    assert.equal(store.events().length, 0);
+    store.close();
+  } finally { temp.cleanup(); }
+});
+
+test("desktop collector derives issue and repository without persisting the title", async () => {
+  const { DesktopCollector, matchWorkspace } = await import("../src/collectors/desktop.js");
+  const known = [{ repository: "/workspace/project/.git", worktree: "/workspace/project" }];
+  assert.equal(matchWorkspace("editor – project", known)?.repository, known[0]?.repository);
+  assert.equal(matchWorkspace("editor – project-other", known), undefined);
+  const collector = new DesktopCollector(async () => ({ idleSeconds: 0, app: "Editor", title: "APP-123 project PRIVATE-TITLE", provider: "fixture" }));
+  const samples: ActivityEvent[] = [];
+  await collector.sample(defaults, (item) => samples.push(item), known);
+  assert.equal(samples[0]?.repository, known[0]?.repository);
+  assert.equal(samples[0]?.candidates[0]?.key, "APP-123");
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE-TITLE"));
+  await collector.sample({ ...defaults, excludedApps: ["Editor"] }, (item) => samples.push(item), known);
+  assert.equal(samples[1]?.type, "human.idle");
+  collector.close();
+});
