@@ -3,3 +3,5 @@ dist/
 *.tgz
 *.sqlite*
 .coverage/
+coverage/
+artifacts/

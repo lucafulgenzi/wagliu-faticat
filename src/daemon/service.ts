@@ -5,7 +5,7 @@ import { loadConfig, saveConfig, validateConfig } from "../core/config.js";
 import type { Paths } from "../core/config.js";
 import { reconstruct } from "../core/intervals.js";
 import { applyCorrections, assignment, computeReport } from "../core/report.js";
-import type { ActivityKind, Assignment, Correction, Interval, Range } from "../core/types.js";
+import type { ActivityKind, Assignment, Correction, Interval, Range, SessionAssignment } from "../core/types.js";
 import type { Store } from "../storage/store.js";
 import type { Request } from "./ipc.js";
 import { drain } from "./queue.js";
@@ -63,7 +63,7 @@ export class Service {
   }
   private report(time: Range) {
     drain(this.location, this.store);
-    return computeReport(applyCorrections(this.activities(time), this.store.rules(), this.store.corrections()), time, loadConfig(this.location).policy);
+    return computeReport(applyCorrections(this.activities(time), this.store.rules(), this.store.corrections(), this.store.sessionAssignments()), time, loadConfig(this.location).policy);
   }
 
   handle(message: Request): unknown {
@@ -75,6 +75,27 @@ export class Service {
         const config = loadConfig(this.location);
         const active = reconstruct(this.store.events({ start: Date.now() - 7 * 86400000, end: Date.now() }), config.sampleSeconds).active.map((item) => ({ ...item, stale: Date.now() - item.lastAt > 600000 }));
         return { running: true, config, desktop: this.desktopStatus(), active, database: this.location.database };
+      }
+      case "sessions.list": {
+        drain(this.location, this.store);
+        const data = object(message.data);
+        const limit = data.limit === undefined ? 50 : numeric(data.limit);
+        const offset = data.offset === undefined ? 0 : numeric(data.offset);
+        if (limit < 1 || limit > 100) throw new Error("Limit must be between 1 and 100");
+        return this.store.sessions(range(data.range), limit, offset);
+      }
+      case "session.assign": case "session.clear": {
+        drain(this.location, this.store);
+        const data = object(message.data);
+        const source = data.source;
+        if (source !== "claude" && source !== "codex") throw new Error("Expected claude or codex session source");
+        const sessionId = string(data.sessionId);
+        if (!this.store.sessionExists(source, sessionId) && !(message.action === "session.clear" && this.store.sessionAssignments().has(`${source}:${sessionId}`))) throw new Error("Session not found");
+        const assigned = message.action === "session.clear" ? null : readAssignment(data.assignment);
+        if (assigned && !assigned.issue && !assigned.project) throw new Error("Provide issue or project");
+        const value: SessionAssignment | null = assigned && { source, sessionId, ...assigned };
+        this.store.setSessionAssignment(source, sessionId, value);
+        return { source, sessionId, assignment: value };
       }
       case "report": return this.report(range(message.data));
       case "approved": return this.store.approval(range(message.data)) ?? null;
@@ -97,7 +118,7 @@ export class Service {
         const interval = this.rawInterval(string(data.id));
         const existing = this.store.corrections().get(interval.id);
         const preferred = existing?.length === 1 ? existing[0] : undefined;
-        const original = applyCorrections([interval], this.store.rules(), new Map())[0]!;
+        const original = applyCorrections([interval], this.store.rules(), new Map(), this.store.sessionAssignments())[0]!;
         const start = data.start === undefined ? preferred?.start ?? interval.start : numeric(data.start);
         const end = data.end === undefined ? preferred?.end ?? interval.end : numeric(data.end);
         if (end <= start) throw new Error("End must be after start");

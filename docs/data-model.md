@@ -70,6 +70,7 @@ Una sessione aperta per 60 minuti può contenere tre turni di 10, 15 e 10 minuti
 | `issues` | Progetto, chiave rilevata, eventuale identità Jira stabile quando disponibile. |
 | `issue_associations` | Intervallo o contesto, candidato progetto/issue, fonte, confidenza, stato di conferma. |
 | `association_rules` | Regole confermate dall'utente e suggerimenti ricorrenti. |
+| `session_assignments` (schema 4) | Associazione esplicita tra provider, sessione e progetto/issue, con storico delle modifiche. |
 | `counting_policies` | Configurazione e versione delle regole applicate. |
 | `timesheet_entries` | Periodo, issue o progetto, tipo di tempo, durata, stato e revisione. |
 | `entry_intervals` | Collegamenti agli intervalli utilizzati, porzioni attribuite ed evidenze del calcolo. |
@@ -139,3 +140,5 @@ Un conflitto tra branch e prompt viene presentato durante la revisione. Più chi
 La conservazione iniziale di eventi normalizzati, intervalli, regole e consuntivi è **illimitata**. La configurazione prevede un valore esplicito senza scadenza, ripristinabile dall'utente dopo l'eventuale impostazione di un periodo finito. I contenuti transitori come prompt integrali e futuro OCR seguono la politica di minimizzazione e non entrano nell'archivio ordinario.
 
 Se l'utente sceglie una scadenza finita, la cancellazione deve rispettare le relazioni e il significato dei dati. I consuntivi approvati possono conservare lo snapshot delle durate e della politica applicata anche dopo una rimozione volontaria degli eventi di origine. Un consuntivo senza eventi originari ha capacità di ricalcolo limitata. La cancellazione manuale di storico e consuntivi deve essere possibile e gestita in modo coerente.
+
+Dalla versione 0.2.0 un’associazione esplicita di sessione si applica ai turni passati e futuri fino alla sua rimozione. Le correzioni esplicite del singolo intervallo mantengono priorità. Le revisioni già approvate sono snapshot immutabili. La migrazione dalla versione 3 alla versione 4 conserva lo storico.

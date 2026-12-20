@@ -50,3 +50,27 @@ Campione isolato su Linux x86_64 e Node.js 26, trenta invocazioni sintetiche deg
 La configurazione personale di Claude Code, Codex e dei servizi di avvio resta controllata dai comandi espliciti del prodotto. I test end-to-end usano archivi locali temporanei.
 
 Gli intervalli sono attualmente proiettati dal registro degli eventi durante la consultazione, usando stream temporali indicizzati. Voci manuali, associazioni, correzioni e revisioni approvate sono persistite direttamente. Le entità concettuali sessione, turno e intervallo potranno essere materializzate se i futuri benchmark ne dimostreranno la necessità.
+
+## Incremento 0.2.0 — MCP e miglioramenti ingegneristici
+
+### Review
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R4 | Server MCP e associazioni di sessione | Trasporto stdio predisposto sul servizio esistente. Consultazione a daemon fermo, risultati paginati con metadati minimizzati, modalità read-only e tool di scrittura esplicitamente documentati. Verificata la migrazione dello schema 3 a 4, la prevalenza delle correzioni di intervallo e l'immutabilità degli snapshot approvati. |
+| R5 | Qualità e diagnostica | Aggiunti static checks, ESLint, coverage con gate, diagnostica senza avvio del daemon e test delle configurazioni systemd/LaunchAgent. La valutazione delle dipendenze di coverage ha evidenziato vulnerabilità moderate transitive: scelto il coverage integrato di Node.js, con audit finale senza vulnerabilità note. |
+| R6 | Distribuzione e integrazione continua | Eseguibile Linux x64 creato con Node.js ufficiale 26.15.0, bundle SDK incluso, verifica di avvio daemon e reale hook installato nel test isolato, SQLite e MCP stdio. Generati checksum e avvisi delle licenze bundle. Pipeline GitHub Actions con riferimenti delle azioni pinned a commit e validazione mediante actionlint. |
+
+### Verifiche
+
+- 30 test core, CLI, MCP e doctor, oltre a 2 test dei client nativi contro provider simulati. Tutti superati su Node.js 24.24.0 e 26.15.0.
+- Coverage misurato del codice eseguibile: linee 84,27%, diramazioni 68,05%, funzioni 85,29%. Gate 80%, 65%, 80% rispettivamente.
+- TypeScript strict rafforzato, ESLint e audit npm superati.
+- Package npm e binario standalone verificati localmente; il binario Linux è generato da runtime Node.js ufficiale, senza dipendenze da un'installazione Node esterna.
+- Workflow CI validato staticamente. Il repository non è ancora collegato a un remote GitHub, quindi nessuna esecuzione hosted è stata effettuata.
+
+### Benchmark 0.2.0
+
+30 processi hook su Linux x86_64, Node.js 26.15.0, repository Git reale e monitor desktop disattivato. Mediana 52 ms, p95 55,6 ms, massimo 56,3 ms. Daemon RSS 64,1 MiB, CPU idle 0,02% nel breve campione di circa tre secondi. Questi sono dati sperimentali e possono variare con hardware e carico. Il benchmark è ripetibile tramite `npm run benchmark`.
+
+La guida MCP contiene gli strumenti e i comandi di registrazione. La guida di engineering documenta i controlli, la distribuzione e le validazioni future. Le configurazioni dei client reali nella macchina dell'utente vengono modificate solamente su richiesta esplicita tramite i comandi di registrazione. Restano aperte le verifiche di monitoraggio grafico sui sistemi reali, il rilascio macOS nativo e la copertura avanzata degli hook.

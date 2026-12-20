@@ -34,7 +34,8 @@ flowchart LR
     CLI[CLI] <--> |IPC locale| Daemon
     CLI --> EXP[CSV e JSON]
     CALC -. Evoluzione .-> JIRA[Sincronizzazione Jira]
-    UI[Dashboard o MCP futuri] -.-> Daemon
+    MCP[Server MCP stdio] <--> Daemon
+    UI[Dashboard futura] -.-> Daemon
 ```
 
 ### Componenti e confini
@@ -61,7 +62,7 @@ La comunicazione locale proposta avviene tramite socket Unix con accesso limitat
 | Web locale | UX grafica con tecnologia web | Richiede server, front-end e protezione degli endpoint locali. |
 | MCP | Consente agli agenti di consultare e assegnare attività | Si appoggia al motore locale di raccolta e calcolo. |
 
-È approvato l'approccio CLI + daemon. Le altre interfacce sono possibili evoluzioni sul medesimo core.
+È approvato l'approccio CLI + daemon. Dalla 0.2.0 il server MCP è un adapter stdio del medesimo core. Le interfacce grafiche restano possibili evoluzioni.
 
 ## Stack tecnologico
 
@@ -142,3 +143,7 @@ Per l'MVP la CLI restituisce i totali per issue da riportare manualmente su Jira
 Per la fase successiva, l'API REST diretta è la prima alternativa da valutare. Jira Cloud offre operazioni CRUD sui worklog. Il supporto Data Center, le modalità di autenticazione, i permessi e la disponibilità delle funzioni di Atlassian MCP devono essere verificati sulle versioni supportate. [Jira Cloud Worklogs API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-worklogs/)
 
 Il connettore dovrà conservare una relazione stabile fra voce approvata, revisione locale e worklog remoto, gestire le richieste offline e riconciliare gli esiti incerti prima di ritentare una creazione. La presenza di worklog manuali sul server richiede una strategia esplicita di rilevamento dei potenziali duplicati. Token e credenziali andranno custoditi tramite l'archivio sicuro del sistema operativo, con autorizzazioni minime.
+
+## Server MCP (dalla 0.2.0)
+
+Il trasporto stdio ufficiale MCP e la CLI utilizzano lo stesso servizio locale e lo stesso lock del writer. Le risposte MCP riducono i metadati esposti ai soli riferimenti utili e i risultati sono paginati. Le consultazioni funzionano anche senza daemon e non attivano i collettori. Si veda [Server MCP](mcp.md) per strumenti e configurazione.

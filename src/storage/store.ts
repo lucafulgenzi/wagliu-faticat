@@ -1,7 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, openSync, chmodSync, unlinkSync, existsSync, lstatSync } from "node:fs";
 import { validateEvent } from "../core/events.js";
-import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext } from "../core/types.js";
+import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext, SessionAssignment, TrackedSession } from "../core/types.js";
+
+export const STORAGE_SCHEMA_VERSION = 4;
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -14,8 +16,9 @@ export class Store {
     }
     this.db = new DatabaseSync(file);
     const version = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
-    if (version > 3) { this.db.close(); throw new Error("Database requires a newer version of wagliu-faticat"); }
-    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;
+    if (version > STORAGE_SCHEMA_VERSION) { this.db.close(); throw new Error("Database requires a newer version of wagliu-faticat"); }
+    try {
+      this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;
       BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS events_at ON events(at);
@@ -28,15 +31,20 @@ export class Store {
       CREATE TABLE IF NOT EXISTS event_streams (session TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS event_streams_last_at ON event_streams(last_at);
       CREATE TABLE IF NOT EXISTS worktrees (worktree TEXT PRIMARY KEY, repository TEXT NOT NULL, last_at INTEGER NOT NULL);
-      PRAGMA user_version = 3;`);
-    try {
+      CREATE TABLE IF NOT EXISTS session_assignments (session TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS session_assignment_history (id INTEGER PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      PRAGMA user_version = ${STORAGE_SCHEMA_VERSION};`);
       if (version < 2) this.db.exec("INSERT OR REPLACE INTO event_streams SELECT session, MIN(at), MAX(at) FROM events GROUP BY session");
       if (version < 3) this.db.exec(`ALTER TABLE project_rules RENAME TO project_rules_legacy;
         CREATE TABLE project_rules (repository TEXT NOT NULL, path_prefix TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(repository, path_prefix));
         INSERT INTO project_rules(repository,path_prefix,body) SELECT repository,'',body FROM project_rules_legacy;
         DROP TABLE project_rules_legacy;`);
       this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); this.db.close(); throw error; }
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* initialization failed before transaction */ }
+      this.db.close();
+      throw error;
+    }
   }
 
   ingest(input: unknown): boolean {
@@ -61,6 +69,37 @@ export class Store {
     const rows = range ? this.db.prepare("SELECT e.body FROM event_streams s JOIN events e ON e.session = s.session WHERE (s.first_at <= ? AND s.last_at >= ?) OR s.session = 'desktop:control' ORDER BY e.at, e.rowid").all(range.end, range.start)
       : this.db.prepare("SELECT body FROM events ORDER BY at, rowid").all();
     return rows.map((row) => JSON.parse(String(row.body)) as ActivityEvent);
+  }
+
+  sessionExists(source: SessionAssignment["source"], sessionId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM event_streams WHERE session = ?").get(`${source}:${sessionId}`));
+  }
+
+  sessionAssignments(): Map<string, SessionAssignment> {
+    return new Map(this.db.prepare("SELECT session, body FROM session_assignments").all().map((row) => [String(row.session), JSON.parse(String(row.body)) as SessionAssignment]));
+  }
+
+  setSessionAssignment(source: SessionAssignment["source"], sessionId: string, value: SessionAssignment | null): void {
+    const session = `${source}:${sessionId}`;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const body = JSON.stringify(value);
+      const time = Date.now();
+      this.db.prepare("INSERT INTO session_assignment_history(session, body, updated_at) VALUES (?, ?, ?)").run(session, body, time);
+      if (value) this.db.prepare("INSERT INTO session_assignments(session, body, updated_at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at").run(session, body, time);
+      else this.db.prepare("DELETE FROM session_assignments WHERE session = ?").run(session);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  sessions(range: Range, limit: number, offset: number): TrackedSession[] {
+    return this.db.prepare(`SELECT s.session, s.first_at, s.last_at, a.body FROM event_streams s LEFT JOIN session_assignments a ON a.session = s.session
+      WHERE (s.session LIKE 'claude:%' OR s.session LIKE 'codex:%') AND s.first_at < ? AND s.last_at >= ?
+      ORDER BY s.last_at DESC, s.session LIMIT ? OFFSET ?`).all(range.end, range.start, limit, offset).map((row) => {
+      const key = String(row.session);
+      const separator = key.indexOf(":");
+      return { source: key.slice(0, separator) as SessionAssignment["source"], sessionId: key.slice(separator + 1), firstAt: Number(row.first_at), lastAt: Number(row.last_at), assignment: row.body ? JSON.parse(String(row.body)) as SessionAssignment : undefined };
+    });
   }
 
   eventTime(id: string): number | undefined {
@@ -140,7 +179,7 @@ export class Store {
   }
 
   purge(): void {
-    this.db.exec("BEGIN IMMEDIATE; DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);");
+    this.db.exec("BEGIN IMMEDIATE; DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);");
   }
 
   close(): void { this.db.close(); }

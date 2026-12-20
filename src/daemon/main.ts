@@ -2,6 +2,7 @@ import { existsSync, unlinkSync, writeFileSync, readFileSync, openSync, closeSyn
 import { spawn } from "node:child_process";
 import type { Paths } from "../core/config.js";
 import { loadConfig } from "../core/config.js";
+import { invocation } from "../core/runtime.js";
 import { Store } from "../storage/store.js";
 import { DesktopCollector } from "../collectors/desktop.js";
 import { listen, request } from "./ipc.js";
@@ -40,6 +41,7 @@ export async function runDaemon(location: Paths): Promise<void> {
     let lastError: string | undefined;
     const server = await listen(location.socket, (message) => {
       if (message.action === "stop") { setTimeout(shutdown, 20); return { stopping: true }; }
+      if (message.action === "metrics") return { at: Date.now(), cpu: process.cpuUsage(), memory: process.memoryUsage(), uptime: process.uptime() };
       if (message.action === "status") return { ...(service.handle(message) as object), lastError };
       return service.handle(message);
     });
@@ -91,7 +93,8 @@ export async function startDaemon(location: Paths, cli: string): Promise<void> {
   try { await request(location.socket, { action: "ping" }, 300); return; } catch { /* start local daemon */ }
   const fd = openSync(location.log, "a", 0o600);
   try {
-    const child = spawn(process.execPath, [cli, "daemon", "run"], { detached: true, env: { ...process.env, WAGLIU_HOME: location.home }, stdio: ["ignore", fd, fd] });
+    const [executable, ...args] = invocation(cli, "daemon", "run");
+    const child = spawn(executable, args, { detached: true, env: { ...process.env, WAGLIU_HOME: location.home }, stdio: ["ignore", fd, fd] });
     child.unref();
   } finally { closeSync(fd); }
   for (let attempt = 0; attempt < 30; attempt++) {

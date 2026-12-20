@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -296,4 +297,49 @@ test("desktop collector derives issue and repository without persisting the titl
   await collector.sample({ ...defaults, excludedApps: ["Editor"] }, (item) => samples.push(item), known);
   assert.equal(samples[1]?.type, "human.idle");
   collector.close();
+});
+
+test("version 3 stores migrate to session assignments, retaining history and explicit corrections", () => {
+  const temp = temporary();
+  try {
+    const location = paths(temp.directory);
+    let store = new Store(location.database);
+    const first = event("turn.started", 0, { candidates: [candidate] });
+    store.ingest(first);
+    store.ingest(event("turn.completed", hour));
+    const time = { start, end: start + 8 * hour };
+    store.approve(time, { preserved: true });
+    store.close();
+    // Emulate an existing 0.1.0 schema using the pre-session-assignment tables.
+    const db = new DatabaseSync(location.database);
+    db.exec("DROP TABLE session_assignments; DROP TABLE session_assignment_history; PRAGMA user_version=3");
+    db.close();
+    store = new Store(location.database);
+    const service = new Service(store, location);
+    service.handle({ action: "session.assign", data: { source: "claude", sessionId: "session", assignment: { issue: "APP-456" } } });
+    service.handle({ action: "assign", data: { id: `${first.id}:ai`, assignment: { issue: "APP-789" } } });
+    store.ingest(event("turn.started", 2 * hour, { candidates: [candidate] }));
+    store.ingest(event("turn.completed", 3 * hour));
+    const resolved = service.handle({ action: "report", data: time }) as { rows: { issue: string }[] };
+    assert.deepEqual(resolved.rows.map((row) => row.issue), ["APP-456", "APP-789"]);
+    assert.ok(store.approval(time));
+    store.close();
+    store = new Store(location.database);
+    assert.equal(store.sessionAssignments().get("claude:session")?.issue, "APP-456");
+    store.close();
+  } finally { temp.cleanup(); }
+});
+
+test("startup configuration escapes paths for systemd and LaunchAgent without filesystem changes", async () => {
+  const { renderStartup } = await import("../src/cli/startup.js");
+  const temp = temporary();
+  try {
+    const location = paths(join(temp.directory, "tracking $user %name & data"));
+    const systemd = renderStartup(location, "/tmp/cli $cmd %path.js", "linux");
+    assert.match(systemd, /WAGLIU_HOME=.*\$user %%name/);
+    assert.match(systemd, /cli \$\$cmd %%path\.js/);
+    const plist = renderStartup(location, "/tmp/cli & <data>.js", "darwin");
+    assert.match(plist, /cli &amp; &lt;data&gt;\.js/);
+    assert.throws(() => renderStartup(location, "/tmp/invalid\npath", "linux"));
+  } finally { temp.cleanup(); }
 });

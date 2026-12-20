@@ -30,9 +30,11 @@ export function assignment(input: Assignment): Assignment {
   return { issue, project: project ?? issueProject, organization };
 }
 
-function resolveInterval(interval: Interval, rules: ProjectRule[]): ResolvedInterval {
+function resolveInterval(interval: Interval, rules: ProjectRule[], sessionAssignments: ReadonlyMap<string, Assignment>): ResolvedInterval {
   const rule = rules.filter((item) => item.repository === interval.repository && (!item.pathPrefix || interval.directory === item.pathPrefix || interval.directory?.startsWith(`${item.pathPrefix}/`)))
     .sort((a, b) => (b.pathPrefix?.length ?? 0) - (a.pathPrefix?.length ?? 0))[0];
+  const sessionAssignment = sessionAssignments.get(`${interval.source}:${interval.session}`);
+  if (sessionAssignment) return { ...interval, ...assignment(sessionAssignment), organization: sessionAssignment.organization ?? rule?.organization, confidence: "confirmed", selected: false };
   const allKeys = [...new Set(interval.candidates.map((candidate) => candidate.key))];
   const high = [...new Set(interval.candidates.filter((candidate) => ["prompt", "branch", "manual"].includes(candidate.source)).map((candidate) => candidate.key))];
   const issue = allKeys.length === 1 && (high.length === 1 || interval.candidates.some((candidate) => candidate.source === "window")) ? allKeys[0] : undefined;
@@ -45,9 +47,9 @@ function resolveInterval(interval: Interval, rules: ProjectRule[]): ResolvedInte
   };
 }
 
-export function applyCorrections(intervals: Interval[], rules: ProjectRule[], corrections: Map<string, Correction[]>): ResolvedInterval[] {
+export function applyCorrections(intervals: Interval[], rules: ProjectRule[], corrections: Map<string, Correction[]>, sessionAssignments: ReadonlyMap<string, Assignment> = new Map()): ResolvedInterval[] {
   return intervals.flatMap((interval) => {
-    const resolved = resolveInterval(interval, rules);
+    const resolved = resolveInterval(interval, rules, sessionAssignments);
     const edits = corrections.get(interval.id);
     if (!edits?.length) return [resolved];
     const single = edits.length === 1 ? edits[0] : undefined;

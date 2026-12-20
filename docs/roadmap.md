@@ -96,3 +96,7 @@ flowchart TD
 ## Passaggio alla fase di implementazione
 
 La documentazione consolida il brainstorming. Lo spike della fase 0 dovrà convalidare le ipotesi tecniche ancora aperte. Le eventuali modifiche architetturali verranno registrate negli ADR prima di consolidare il codice del core.
+
+## Evoluzione 0.2.0
+
+Completati server MCP stdio, assegnazioni di sessione, CLI doctor, lint, coverage, benchmark, audit schedulato e predisposizione CI GitHub Actions. Generato e collaudato l’eseguibile Linux x86_64; build macOS predisposta in pipeline, da eseguire su runner nativo. Dashboard, OCR e sincronizzazione Jira restano evoluzioni successive.

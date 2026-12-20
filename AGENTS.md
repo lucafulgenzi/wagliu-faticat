@@ -25,8 +25,8 @@
 At each meaningful implementation increment:
 
 1. Review the changed code for correctness, data integrity, privacy, security, and maintainability.
-2. Address actionable findings, add focused regression tests and rerun `npm run check` and `npm test`.
+2. Address actionable findings, add focused regression tests and rerun `npm run check`, `npm run lint`, `npm test` and the `npm run coverage` quality gate.
 3. Record meaningful review findings and remaining validation limits in `docs/implementation.md`.
-4. Check the normal CLI path, packaging and dependency audit before declaring a release ready.
+4. Check the normal CLI and MCP paths, dependency audit, native integration tests where available, packaging and binary smoke tests before declaring a release ready. The CI workflow runs cross-platform verification and a weekly dependency audit.
 
 Do not change the user's personal agent configuration or activate monitoring implicitly during development tests. Test against an isolated `WAGLIU_HOME` and fixture settings. The CLI provides explicit setup and startup commands.

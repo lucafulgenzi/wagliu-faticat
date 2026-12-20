@@ -4,19 +4,20 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { loadConfig, paths } from "../core/config.js";
-import type { Config, Paths } from "../core/config.js";
+import type { Config } from "../core/config.js";
 import { csv, duration, period } from "../core/report.js";
 import type { Report } from "../core/report.js";
 import { normalizeHook, installHooks } from "../collectors/hooks.js";
 import type { AgentSource } from "../collectors/hooks.js";
 import { gitContext } from "../collectors/git.js";
 import { deliver } from "../daemon/queue.js";
-import { request } from "../daemon/ipc.js";
-import { runDaemon, startDaemon, stopDaemon, runOffline } from "../daemon/main.js";
+import { callService as call, daemonStatus } from "../daemon/client.js";
+import { runDaemon, startDaemon, stopDaemon } from "../daemon/main.js";
+import { APP_VERSION } from "../core/runtime.js";
 import { startup } from "./startup.js";
 
 const cli = fileURLToPath(import.meta.url);
-const help = `wagliu-faticat 0.1.0 — local AI-aware time tracking
+const help = `wagliu-faticat ${APP_VERSION} — local AI-aware time tracking
 
 Usage:
   wagliu-faticat setup [--agent claude|codex|all] [--no-start] [--autostart]
@@ -24,6 +25,11 @@ Usage:
   wagliu-faticat startup install|remove
   wagliu-faticat hooks install|remove claude|codex|all
   wagliu-faticat status [--json]
+  wagliu-faticat sessions [--period today|week|month] [--date YYYY-MM-DD]
+  wagliu-faticat session assign|clear <claude|codex> <session-id> [--issue APP-123] [--project APP] [--organization NAME]
+  wagliu-faticat mcp [--read-only]
+  wagliu-faticat mcp config [--read-only]
+  wagliu-faticat doctor [--json]
   wagliu-faticat today|week|month [--date YYYY-MM-DD] [--approved] [--json]
   wagliu-faticat review [--period today|week|month] [--date YYYY-MM-DD] [--all] [--json]
   wagliu-faticat approve [--period today|week|month] [--date YYYY-MM-DD]
@@ -85,13 +91,6 @@ async function hook(args: string[]): Promise<void> {
   finally { if (provider === "codex") process.stdout.write("{}\n"); }
 }
 
-async function call(location: Paths, action: string, data?: unknown): Promise<unknown> {
-  try { return await request(location.socket, { action, data }, 15000); }
-  catch (error) {
-    if (!["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-    return runOffline(location, { action, data });
-  }
-}
 
 function editConfig(config: Config, key: string, value: string): Config {
   if (["paused", "monitorHuman", "activityWatch"].includes(key)) {
@@ -110,12 +109,12 @@ function editConfig(config: Config, key: string, value: string): Config {
 async function main(args: string[]): Promise<void> {
   if (args[0] === "hook") { await hook(args.slice(1)); return; }
   if (!args.length || args[0] === "help" || args.includes("--help")) { console.log(help); return; }
-  if (args[0] === "--version") { console.log("0.1.0"); return; }
+  if (args[0] === "--version") { console.log(APP_VERSION); return; }
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     date: { type: "string" }, period: { type: "string", default: "today" }, json: { type: "boolean" }, approved: { type: "boolean" },
     format: { type: "string", default: "csv" }, issue: { type: "string" }, project: { type: "string" }, organization: { type: "string" },
     at: { type: "string" }, first: { type: "string" }, second: { type: "string" }, start: { type: "string" }, end: { type: "string" },
-    agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, all: { type: "boolean" },
+    agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, "read-only": { type: "boolean" }, all: { type: "boolean" },
   } });
   const [command, sub, third, fourth] = positionals;
   const location = paths();
@@ -149,10 +148,30 @@ async function main(args: string[]): Promise<void> {
       for (const source of agentSources(required(third, "Agent"))) json({ source, ...installHooks(source, location, cli, sub === "remove") });
       if (sub === "install" && third !== "claude") console.log("Review and trust the new Codex hooks using /hooks in Codex.");
       return;
-    case "status":
-      try { json(await request(location.socket, { action: "status" })); }
-      catch (error) { if (["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) json({ running: false, home: location.home }); else throw error; }
+    case "status": json(await daemonStatus(location)); return;
+    case "mcp": {
+      const { serveMcp, mcpConfiguration } = await import("../mcp/server.js");
+      if (sub === "config") json({ mcpServers: { "wagliu-faticat": mcpConfiguration(location, cli, values["read-only"]) } });
+      else if (!sub) await serveMcp(location, values["read-only"]);
+      else throw new Error("Choose mcp or mcp config");
       return;
+    }
+    case "sessions": json(await call(location, "sessions.list", { range: timeRange(), limit: 100 })); return;
+    case "session": {
+      if (sub !== "assign" && sub !== "clear") throw new Error("Choose session assign or clear");
+      const source = required(third, "Agent");
+      const sessionId = required(fourth, "Session ID");
+      json(await call(location, sub === "assign" ? "session.assign" : "session.clear", { source, sessionId, assignment: assigned }));
+      return;
+    }
+    case "doctor": {
+      const { diagnose } = await import("../diagnostics/doctor.js");
+      const diagnosis = await diagnose(location);
+      if (values.json) json(diagnosis);
+      else console.table(diagnosis.checks);
+      if (!diagnosis.ok) process.exitCode = 1;
+      return;
+    }
     case "today": case "week": case "month": case "review": case "export": {
       const range = timeRange(command === "review" || command === "export" ? values.period : command);
       const result = await call(location, values.approved ? "approved" : "report", range) as Report | { report: Report } | null;

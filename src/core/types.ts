@@ -52,3 +52,6 @@ export type Range = { start: number; end: number; timezone?: string };
 export type Correction = Assignment & { start?: number; end?: number; mode?: "adjust" | "ignore" };
 export type ProjectRule = { repository: string; pathPrefix?: string; project: string; organization?: string };
 export type WorkspaceContext = { repository: string; worktree: string };
+
+export type SessionAssignment = Assignment & { source: "claude" | "codex"; sessionId: string };
+export type TrackedSession = { source: SessionAssignment["source"]; sessionId: string; firstAt: number; lastAt: number; assignment?: SessionAssignment };

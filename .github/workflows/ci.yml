@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd0e94f9c5ce # v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 26
+        run: npm run coverage
+      - if: matrix.os != 'ubuntu-latest' || matrix.node != 26
+        run: npm test
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 26 && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: warn
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: |
+          mkdir -p artifacts
+          npm pack --pack-destination artifacts
+          npm run test:package
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-package
+          path: artifacts/*.tgz
+          if-no-files-found: error
+      - if: matrix.node == 26
+        run: |
+          npm run build:binary
+          npm run test:binary
+          for binary in artifacts/wagliu-faticat-*-*; do
+            if [ -x "$binary" ]; then
+              tar -czf "${binary}.tar.gz" -C artifacts "$(basename "$binary")" "$(basename "$binary").sha256" "$(basename "$binary").NOTICES.txt"
+            fi
+          done
+      - if: matrix.node == 26
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-${{ matrix.os }}-${{ runner.arch }}
+          path: artifacts/*.tar.gz
+          if-no-files-found: error
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd0e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=moderate
+      - if: always()
+        run: |
+          mkdir -p artifacts
+          npm audit --json > artifacts/npm-audit.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dependency-audit
+          path: artifacts/npm-audit.json
+          if-no-files-found: warn
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd0e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: |
+          mkdir -p artifacts
+          npm run benchmark --silent > artifacts/benchmark.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark
+          path: artifacts/benchmark.json
+          if-no-files-found: error

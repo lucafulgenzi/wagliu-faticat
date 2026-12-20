@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { atomicJson, isExcluded } from "../core/config.js";
 import type { Config, Paths } from "../core/config.js";
 import { candidatesFrom, uniqueCandidates, validateEvent } from "../core/events.js";
 import type { ActivityEvent, EventType } from "../core/types.js";
 import { gitContext } from "./git.js";
+import { invocation } from "../core/runtime.js";
 
 export type AgentSource = "claude" | "codex";
 const mapping: Record<string, EventType> = {
@@ -81,8 +82,19 @@ export function editHooks(file: string, source: AgentSource, command?: string): 
   return changes;
 }
 
+export function hookSettingsPath(source: AgentSource): string {
+  return source === "claude" ? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "settings.json") : join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "hooks.json");
+}
+
+export function managedHookNames(file: string): string[] {
+  if (!existsSync(file)) return [];
+  const settings = JSON.parse(readFileSync(file, "utf8")) as { hooks?: Record<string, unknown> };
+  if (!settings || typeof settings !== "object" || Array.isArray(settings) || (settings.hooks !== undefined && (!settings.hooks || typeof settings.hooks !== "object" || Array.isArray(settings.hooks)))) throw new Error("Invalid hooks configuration");
+  return Object.entries(settings.hooks ?? {}).filter(([, groups]) => Array.isArray(groups) && groups.some((group: HookGroup) => Array.isArray(group?.hooks) && group.hooks.some((hook) => hook && typeof hook === "object" && isManaged(hook)))).map(([name]) => name);
+}
+
 export function installHooks(source: AgentSource, location: Paths, cli: string, remove = false, file?: string): { file: string; changes: number } {
-  const target = file ?? (source === "claude" ? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "settings.json") : join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "hooks.json"));
-  const command = remove ? undefined : `${marker}WAGLIU_HOME=${quote(location.home)} ${quote(process.execPath)} ${quote(resolve(cli))} hook ${source}`;
+  const target = file ?? hookSettingsPath(source);
+  const command = remove ? undefined : `${marker}WAGLIU_HOME=${quote(location.home)} ${invocation(cli, "hook", source).map(quote).join(" ")}`;
   return { file: target, changes: editHooks(target, source, command) };
 }

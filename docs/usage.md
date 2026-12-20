@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.1.0
+# Guida operativa — wagliu-faticat 0.2.0
 
 ## Installazione locale
 
@@ -10,7 +10,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.1.0.tgz
+npm install -g ./wagliu-faticat-0.2.0.tgz
 wagliu-faticat --help
 ```
 
@@ -126,6 +126,12 @@ wagliu-faticat backup ./wagliu-backup.sqlite
 La scadenza opzionale riguarda gli eventi elementari, con conservazione degli eventi ancora necessari a ricostruire sessioni a cavallo del limite. Le revisioni approvate e le correzioni manuali vengono mantenute. Con la conservazione illimitata non vengono eseguite cancellazioni automatiche. Il backup tramite SQLite genera una copia coerente del database in un nuovo file, senza sovrascrivere file esistenti. Le preferenze di configurazione sono conservate separatamente nel file `config.json`.
 
 `wagliu-faticat purge --all` elimina esplicitamente lo storico locale, comprese le revisioni e le regole memorizzate, e svuota gli eventi in coda. Prima di usarlo, valutare un backup. Per impedire la raccolta di nuovi eventi in seguito alla cancellazione è possibile mettere in pausa il monitoraggio.
+
+## Server MCP e diagnostica
+
+Il comando `wagliu-faticat mcp` avvia un server MCP stdio locale per Claude Code, Codex e altri client MCP compatibili. Consultare [Server MCP](mcp.md) per la registrazione, gli strumenti e la modalità in sola lettura. `wagliu-faticat sessions` elenca le sessioni e `wagliu-faticat session assign codex SESSION_ID --issue APP-123` imposta un'associazione esplicita. Il comando `session clear codex SESSION_ID` la rimuove.
+
+`wagliu-faticat doctor` mostra gli esiti delle verifiche di configurazione. Il comando accetta `--json` per la consultazione automatizzata.
 
 ## Licenza
 

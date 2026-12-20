@@ -82,6 +82,24 @@ Consolidamento delle decisioni emerse durante il brainstorming, al 20 dicembre 2
 
 **Conseguenze.** Distribuzione e riutilizzo seguono le condizioni MIT. Il pacchetto locale mantiene il flag private fino a una futura pubblicazione autorizzata.
 
+## ADR-009 — Server MCP stdio locale
+
+**Stato:** approvato. DEC-028, DEC-029.
+
+**Contesto.** L'utente ha richiesto il supporto MCP per interagire con il timesheet attraverso gli agenti e gli strumenti di sviluppo.
+
+**Decisione.** Usare l'SDK TypeScript MCP stabile v1, trasporto stdio e servizio applicativo condiviso con la CLI. Esporre strumenti di consultazione, assegnazione e approvazione locale. Offrire un'opzione di sola lettura. Supportare l'assegnazione esplicita di sessioni e mantenere prioritarie le correzioni per intervallo.
+
+**Conseguenze.** Il server può funzionare a daemon spento, senza avviare il monitoraggio. Nessun endpoint di rete aggiuntivo. Migrazione SQLite alla versione 4 per le associazioni e il relativo storico, senza modificare le revisioni precedentemente approvate.
+
+## ADR-010 — Quality gate ed eseguibili standalone
+
+**Stato:** approvato per l'evoluzione ingegneristica. DEC-030.
+
+**Decisione.** Aggiungere lint, controlli TypeScript, coverage con soglie, audit programmato, benchmark, diagnostica e pipeline GitHub Actions Linux/macOS. Distribuire anche eseguibili nativi tramite Node.js SEA a partire da Node.js 26, mantenendo la compatibilità npm con Node.js 24.
+
+**Conseguenze.** La release dispone di verifiche ripetibili e di artifact con checksum e avvisi di licenza. La pipeline hosted potrà essere eseguita quando il repository sarà collegato a GitHub.
+
 ## Registro delle decisioni
 
 | ID | Decisione | Stato |
@@ -113,3 +131,6 @@ Consolidamento delle decisioni emerse durante il brainstorming, al 20 dicembre 2
 | DEC-025 | Conservazione illimitata per impostazione predefinita, con scadenza finita opzionale. | Approvata |
 | DEC-026 | Supporto iniziale Linux e macOS. | Approvata |
 | DEC-027 | Licenza open source MIT. | Approvata |
+| DEC-028 | Server MCP locale stdio con SDK TypeScript v1 e modalità opzionale di sola lettura. | Approvata |
+| DEC-029 | Assegnazioni di sessione versionate e persistenti, con precedenza alle correzioni del singolo intervallo. | Approvata |
+| DEC-030 | CI multipiattaforma, quality gate, audit, benchmark, diagnostica ed eseguibili Node.js SEA. | Approvata |
