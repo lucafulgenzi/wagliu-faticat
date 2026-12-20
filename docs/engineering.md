@@ -6,11 +6,11 @@
 |---|---|
 | `npm run check` | TypeScript strict, controlli per simboli inutilizzati e return mancanti |
 | `npm run lint` | ESLint con regole raccomandate TypeScript |
-| `npm test` | Test unitari e integrazione CLI, daemon, MCP e diagnostica |
+| `npm test` | Test unitari e integrazione CLI, daemon, MCP, diagnostica, crash recovery e proprietà degli intervalli concorrenti |
 | `npm run coverage` | Coverage del JavaScript prodotto da TypeScript, report LCOV in `coverage/lcov.info` e soglie minime 80% linee, 65% diramazioni, 80% funzioni |
 | `npm run test:agents` | Test nativi opzionali Claude Code e Codex contro provider simulati su loopback |
 | `npm audit` | Controllo delle vulnerabilità note delle dipendenze runtime e sviluppo |
-| `npm run benchmark` | Misura riproducibile di latenza degli hook, memoria e CPU del daemon inattivo, dimensione del database e WAL |
+| `npm run benchmark` | Misura riproducibile di latenza degli hook, memoria del worker e del supervisore, CPU del worker inattivo, dimensione del database e WAL |
 | `wagliu-faticat doctor --json` | Diagnosi locale di runtime, agenti, hook, database, daemon e candidati monitor desktop |
 
 I test e il benchmark impiegano dati sintetici e directory temporanee. Il benchmark include il contesto Git e disattiva il monitoraggio desktop. `doctor` verifica i componenti disponibili e segnala le capacità osservate dal daemon, quando esso è in esecuzione. L'esistenza di un programma di rilevamento idle o finestra su Wayland o macOS è un'indicazione di disponibilità e richiede una verifica reale della sessione grafica. Il comando non avvia il daemon.

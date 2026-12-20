@@ -14,8 +14,8 @@ function unit(value: string, command = true): string {
 
 export function renderStartup(location: Paths, cli: string, platform: "darwin" | "linux"): string {
   if ([location.home, cli, process.execPath].some((value) => /[\r\n]/.test(value))) throw new Error("Startup paths cannot contain newlines");
-  const command = invocation(cli, "daemon", "run");
-  if (platform === "darwin") return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<!-- ${marker} -->\n<plist version="1.0"><dict><key>Label</key><string>io.wagliu.faticat</string><key>ProgramArguments</key><array>${command.map((value) => `<string>${xml(value)}</string>`).join("")}</array><key>EnvironmentVariables</key><dict><key>WAGLIU_HOME</key><string>${xml(location.home)}</string></dict><key>RunAtLoad</key><true/><key>StandardErrorPath</key><string>${xml(location.log)}</string></dict></plist>\n`;
+  const command = invocation(cli, "daemon", "service");
+  if (platform === "darwin") return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<!-- ${marker} -->\n<plist version="1.0"><dict><key>Label</key><string>io.wagliu.faticat</string><key>ProgramArguments</key><array>${command.map((value) => `<string>${xml(value)}</string>`).join("")}</array><key>EnvironmentVariables</key><dict><key>WAGLIU_HOME</key><string>${xml(location.home)}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>StandardErrorPath</key><string>${xml(location.log)}</string></dict></plist>\n`;
   return `# ${marker}\n[Unit]\nDescription=wagliu-faticat local daemon\nAfter=graphical-session.target\n[Service]\nType=simple\nEnvironment=${unit(`WAGLIU_HOME=${location.home}`, false)}\nExecStart=${command.map((value) => unit(value)).join(" ")}\nRestart=on-failure\nRestartSec=5\n[Install]\nWantedBy=default.target\n`;
 }
 

@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.2.0
+# Guida operativa — wagliu-faticat 0.3.0
 
 ## Installazione locale
 
@@ -10,7 +10,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.2.0.tgz
+npm install -g ./wagliu-faticat-0.3.0.tgz
 wagliu-faticat --help
 ```
 
@@ -24,12 +24,14 @@ L'avvio automatico al login è opzionale tramite `wagliu-faticat startup install
 
 | Comando | Comportamento |
 |---|---|
-| `wagliu-faticat daemon start` | Avvia il monitoraggio locale. |
-| `wagliu-faticat daemon stop` | Arresta il daemon. I successivi hook possono accodare metadati fino al prossimo avvio o operazione offline. |
+| `wagliu-faticat daemon start` | Avvia il monitoraggio locale con supervisione e riavvio automatico. |
+| `wagliu-faticat daemon stop` | Arresta il monitoraggio e disabilita il recupero automatico, anche dopo un riavvio. Gli hook possono continuare ad accodare metadati fino alla successiva elaborazione esplicita. |
 | `wagliu-faticat pause` / `resume` | Sospende o riprende la raccolta, inclusi gli hook. |
 | `wagliu-faticat status` | Mostra disponibilità del daemon, sessioni e capacità del monitor desktop. |
 | `wagliu-faticat hooks remove all` | Rimuove esclusivamente gli hook gestiti dall'applicazione. |
 | `wagliu-faticat startup remove` | Rimuove l'avvio automatico gestito dall'applicazione. |
+
+La supervisione, il recupero automatico degli eventi e la gestione del riavvio sono descritti in [Recupero e concorrenza](recovery.md).
 
 I comandi di consultazione, correzione e configurazione funzionano anche con daemon fermo, attraverso la stessa esclusione del writer locale. Consultare lo storico non riavvia automaticamente i collettori.
 

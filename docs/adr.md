@@ -100,6 +100,14 @@ Consolidamento delle decisioni emerse durante il brainstorming, al 20 dicembre 2
 
 **Conseguenze.** La release dispone di verifiche ripetibili e di artifact con checksum e avvisi di licenza. La pipeline hosted potrà essere eseguita quando il repository sarà collegato a GitHub.
 
+## ADR-011 — Supervisione locale con intento persistente e replay
+
+**Stato:** approvato. DEC-031, DEC-032.
+
+**Decisione.** Separare il supervisore dal worker, mantenere lock transazionali per i ruoli e generazioni di avvio/arresto, recuperare eventi in coda con ID stabili e chiudere conservativamente gli intervalli attraversati da riavvii osservati. Lo stop esplicito prevale sul riavvio automatico. Utilizzare test proprietà e test di crash reali per verificare il comportamento.
+
+**Conseguenze.** Un ulteriore processo Node.js consente il recupero anche senza gestori di servizi esterni. L'avvio al login resta configurabile per garantire la ripresa a seguito del reboot. La latenza e il consumo del supervisore vengono misurati separatamente. Le attività remote senza evidenze adeguate richiedono ancora una revisione.
+
 ## Registro delle decisioni
 
 | ID | Decisione | Stato |
@@ -134,3 +142,5 @@ Consolidamento delle decisioni emerse durante il brainstorming, al 20 dicembre 2
 | DEC-028 | Server MCP locale stdio con SDK TypeScript v1 e modalità opzionale di sola lettura. | Approvata |
 | DEC-029 | Assegnazioni di sessione versionate e persistenti, con precedenza alle correzioni del singolo intervallo. | Approvata |
 | DEC-030 | CI multipiattaforma, quality gate, audit, benchmark, diagnostica ed eseguibili Node.js SEA. | Approvata |
+| DEC-031 | Supervisore e intento persistente, lock transazionali, riavvio con backoff, recupero della coda e rilevamento reboot. | Approvata |
+| DEC-032 | Property-based testing degli intervalli concorrenti e prove di crash/replay su processi reali. | Approvata |

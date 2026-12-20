@@ -9,12 +9,12 @@ import { APP_VERSION } from "../src/core/runtime.js";
 
 const tarball = resolve(process.argv[2] ?? `artifacts/wagliu-faticat-${APP_VERSION}.tgz`);
 const temporary = mkdtempSync(join(tmpdir(), "wagliu-pack-"));
+const executable = join(temporary, "node_modules", ".bin", "wagliu-faticat");
+const home = join(temporary, "tracking");
+const env = { ...process.env, WAGLIU_HOME: home };
 let client: Client | undefined;
 try {
   execFileSync("npm", ["install", "--prefix", temporary, "--ignore-scripts", "--no-audit", "--no-fund", tarball], { stdio: "inherit" });
-  const executable = join(temporary, "node_modules", ".bin", "wagliu-faticat");
-  const home = join(temporary, "tracking");
-  const env = { ...process.env, WAGLIU_HOME: home };
   assert.equal(execFileSync(executable, ["--version"], { env, encoding: "utf8" }).trim(), APP_VERSION);
   assert.equal(JSON.parse(execFileSync(executable, ["retention"], { env, encoding: "utf8" })).unlimited, true);
   assert.ok(existsSync(join(temporary, "node_modules", "wagliu-faticat", "LICENSE")));
@@ -24,5 +24,14 @@ try {
   const response = await client.callTool({ name: "get_status", arguments: {} });
   assert.notEqual(response.isError, true);
   assert.equal((response.structuredContent as { running?: boolean } | undefined)?.running, false);
+  execFileSync(executable, ["config", "set", "monitorHuman", "false"], { env, stdio: "ignore" });
+  execFileSync(executable, ["daemon", "start"], { env, stdio: "ignore" });
+  const online = await client.callTool({ name: "get_status", arguments: {} });
+  assert.equal((online.structuredContent as { running?: boolean } | undefined)?.running, true);
+  execFileSync(executable, ["daemon", "stop"], { env, stdio: "ignore" });
   console.log("Installed npm package smoke test passed, including MCP stdio");
-} finally { await client?.close(); rmSync(temporary, { recursive: true, force: true }); }
+} finally {
+  await client?.close();
+  try { if (existsSync(executable)) execFileSync(executable, ["daemon", "stop"], { env, stdio: "ignore" }); }
+  finally { rmSync(temporary, { recursive: true, force: true }); }
+}

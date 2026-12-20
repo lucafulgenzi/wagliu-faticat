@@ -58,7 +58,7 @@ test("offline CLI supports project rules, manual corrections and session assignm
   const run = (args: string[], input?: string): string => execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", env, input, timeout: 15000 });
   try {
     assert.match(run(["--help"]), /mcp/);
-    assert.equal(run(["--version"]).trim(), "0.2.0");
+    assert.equal(run(["--version"]).trim(), "0.3.0");
     run(["config", "set", "policy.waiting", "true"]);
     run(["projects", "set", "/tmp/repo", "APP", "--path", "api", "--organization", "customer"]);
     assert.equal(JSON.parse(run(["projects"])).rules[0].pathPrefix, "api");

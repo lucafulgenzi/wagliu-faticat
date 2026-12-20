@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, openSync, chmodSync, unlinkSync, existsSync, lstatSync } from "node:fs";
 import { validateEvent } from "../core/events.js";
+import type { BootInfo } from "../daemon/processes.js";
 import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext, SessionAssignment, TrackedSession } from "../core/types.js";
 
-export const STORAGE_SCHEMA_VERSION = 4;
+export const STORAGE_SCHEMA_VERSION = 5;
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -33,6 +35,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS worktrees (worktree TEXT PRIMARY KEY, repository TEXT NOT NULL, last_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS session_assignments (session TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS session_assignment_history (id INTEGER PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS runtime_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       PRAGMA user_version = ${STORAGE_SCHEMA_VERSION};`);
       if (version < 2) this.db.exec("INSERT OR REPLACE INTO event_streams SELECT session, MIN(at), MAX(at) FROM events GROUP BY session");
       if (version < 3) this.db.exec(`ALTER TABLE project_rules RENAME TO project_rules_legacy;
@@ -47,21 +50,59 @@ export class Store {
     }
   }
 
+  private insertEvent(event: ActivityEvent): boolean {
+    // A crash between committing a purge and deleting spool files must not resurrect old history.
+    const purgedBefore = this.db.prepare("SELECT value FROM runtime_metadata WHERE key='purged_before'").get();
+    if (purgedBefore && event.at <= Number(purgedBefore.value)) return false;
+    const session = `${event.source}:${event.session}`;
+    const result = this.db.prepare("INSERT INTO events(id, at, session, body) VALUES(?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").run(event.id, event.at, session, JSON.stringify(event));
+    if (result.changes === 0) {
+      const existing = this.db.prepare("SELECT body FROM events WHERE id = ?").get(event.id);
+      if (existing?.body !== JSON.stringify(event)) throw new Error("Event ID reused with different content");
+    } else {
+      this.db.prepare("INSERT INTO event_streams(session, first_at, last_at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET first_at=MIN(first_at,excluded.first_at), last_at=MAX(last_at,excluded.last_at)").run(session, event.at, event.at);
+      if (event.source !== "desktop" && event.repository && event.worktree) this.db.prepare("INSERT INTO worktrees(worktree,repository,last_at) VALUES (?,?,?) ON CONFLICT(worktree) DO UPDATE SET repository=excluded.repository,last_at=MAX(last_at,excluded.last_at)").run(event.worktree, event.repository, event.at);
+    }
+    return result.changes === 1;
+  }
+
   ingest(input: unknown): boolean {
     const event = validateEvent(input);
-    const session = `${event.source}:${event.session}`;
+    this.db.exec("BEGIN IMMEDIATE");
+    try { const inserted = this.insertEvent(event); this.db.exec("COMMIT"); return inserted; }
+    catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  /** Commit replay batches before deleting any corresponding spool files. */
+  ingestBatch(inputs: ActivityEvent[]): ("inserted" | "duplicate" | "conflict")[] {
+    const events = inputs.map(validateEvent);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.db.prepare("INSERT INTO events(id, at, session, body) VALUES(?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").run(event.id, event.at, session, JSON.stringify(event));
-      if (result.changes === 0) {
-        const existing = this.db.prepare("SELECT body FROM events WHERE id = ?").get(event.id);
-        if (existing?.body !== JSON.stringify(event)) throw new Error("Event ID reused with different content");
-      } else {
-        this.db.prepare("INSERT INTO event_streams(session, first_at, last_at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET first_at=MIN(first_at,excluded.first_at), last_at=MAX(last_at,excluded.last_at)").run(session, event.at, event.at);
-        if (event.source !== "desktop" && event.repository && event.worktree) this.db.prepare("INSERT INTO worktrees(worktree,repository,last_at) VALUES (?,?,?) ON CONFLICT(worktree) DO UPDATE SET repository=excluded.repository,last_at=MAX(last_at,excluded.last_at)").run(event.worktree, event.repository, event.at);
+      const outcomes = events.map((event) => {
+        try { return this.insertEvent(event) ? "inserted" as const : "duplicate" as const; }
+        catch (error) {
+          if (error instanceof Error && error.message === "Event ID reused with different content") return "conflict" as const;
+          throw error;
+        }
+      });
+      this.db.exec("COMMIT");
+      return outcomes;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  /** A verified machine reboot separates previous local execution from the new boot. */
+  recordBoot(boot: BootInfo): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const previous = this.db.prepare("SELECT value FROM runtime_metadata WHERE key='boot'").get();
+      if (previous?.value !== boot.id) {
+        if (previous) this.insertEvent(validateEvent({
+          id: `boot-${createHash("sha256").update(boot.id).digest("hex")}`, version: 1, at: boot.at,
+          source: "desktop", type: "system.rebooted", session: "control", candidates: [],
+        }));
+        this.db.prepare("INSERT INTO runtime_metadata(key,value) VALUES('boot',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(boot.id);
       }
       this.db.exec("COMMIT");
-      return result.changes === 1;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
@@ -179,7 +220,13 @@ export class Store {
   }
 
   purge(): void {
-    this.db.exec("BEGIN IMMEDIATE; DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec("DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; DELETE FROM runtime_metadata;");
+      this.db.prepare("INSERT INTO runtime_metadata(key,value) VALUES('purged_before',?)").run(String(Date.now()));
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 
   close(): void { this.db.close(); }

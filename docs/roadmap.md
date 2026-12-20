@@ -100,3 +100,7 @@ La documentazione consolida il brainstorming. Lo spike della fase 0 dovrà conva
 ## Evoluzione 0.2.0
 
 Completati server MCP stdio, assegnazioni di sessione, CLI doctor, lint, coverage, benchmark, audit schedulato e predisposizione CI GitHub Actions. Generato e collaudato l’eseguibile Linux x86_64; build macOS predisposta in pipeline, da eseguire su runner nativo. Dashboard, OCR e sincronizzazione Jira restano evoluzioni successive.
+
+## Evoluzione 0.3.0
+
+Implementati riavvio automatico del worker, recupero del supervisore, intento persistente, rilevamento del reboot, replay in batch, recupero dei file temporanei e property-based test per intervalli concorrenti. Lo stop esplicito resta persistente. Le prove automatiche comprendono arresti forzati dei processi, avvii CLI concorrenti, replay del backlog e preservazione delle revisioni.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,19 @@ try {
   execFileSync("sh", ["-c", hookCommand], { env, encoding: "utf8", input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "sea-test", turn_id: "t1", prompt: "APP-123" }), timeout: 5000 });
   run(["hook", "codex"], JSON.stringify({ hook_event_name: "Stop", session_id: "sea-test", turn_id: "t1" }));
   assert.equal(JSON.parse(run(["today", "--json"])).rows[0].issue, "APP-123");
+  const initial = JSON.parse(run(["status"])).recovery as { workerPid: number; supervisorPid: number };
+  assert.ok(initial.workerPid && initial.supervisorPid);
+  process.kill(initial.workerPid, "SIGKILL");
+  let recovered = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await delay(100);
+    try {
+      const status = JSON.parse(run(["status"]));
+      if (status.running && status.recovery.workerPid !== initial.workerPid) { recovered = true; break; }
+    } catch { /* worker may not yet be listening */ }
+  }
+  assert.ok(recovered, "Binary worker did not recover");
+  assert.equal(JSON.parse(run(["today", "--json"])).rows[0].issue, "APP-123");
   client = new Client({ name: "binary-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: binary, args: ["mcp"], env: { WAGLIU_HOME: home }, stderr: "pipe" }));
   const response = await client.callTool({ name: "get_timesheet", arguments: { period: "today" } });
@@ -38,5 +52,5 @@ try {
   await client.close();
   client = undefined;
   run(["daemon", "stop"]);
-  console.log("Binary smoke test passed: CLI, child daemon, hooks, SQLite, and MCP stdio");
+  console.log("Binary smoke test passed: CLI, daemon crash recovery, hooks, SQLite, and MCP stdio");
 } finally { await client?.close(); try { run(["daemon", "stop"]); } finally { rmSync(home, { recursive: true, force: true }); } }

@@ -15,7 +15,7 @@ export type Config = {
   excludedApps: string[];
   policy: CountingPolicy;
 };
-export type Paths = { home: string; database: string; socket: string; queue: string; config: string; pid: string; log: string };
+export type Paths = { home: string; database: string; socket: string; queue: string; config: string; pid: string; log: string; control: string };
 export const defaults: Config = {
   paused: false, monitorHuman: true, activityWatch: false, idleSeconds: 300, sampleSeconds: 15, retentionDays: null,
   excludedPaths: [], excludedApps: [], policy: { human: true, ai: true, waiting: false, subagent: true },
@@ -41,11 +41,11 @@ export function paths(home = process.env.WAGLIU_HOME ?? (process.platform === "d
     privateDirectory(directory);
     socket = join(directory, "daemon.sock");
   }
-  return { home, database: join(home, "data.sqlite"), socket, queue, config: join(home, "config.json"), pid: join(home, "daemon.pid"), log: join(home, "daemon.log") };
+  return { home, database: join(home, "data.sqlite"), socket, queue, config: join(home, "config.json"), pid: join(home, "daemon.pid"), log: join(home, "daemon.log"), control: join(home, "coordination.sqlite") };
 }
 
 export function atomicJson(file: string, value: unknown): void {
-  const temp = `${file}.${randomUUID()}.tmp`;
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   const fd = openSync(temp, "wx", 0o600);
   try { writeFileSync(fd, JSON.stringify(value, null, 2)); fsyncSync(fd); }
   catch (error) { closeSync(fd); unlinkSync(temp); throw error; }

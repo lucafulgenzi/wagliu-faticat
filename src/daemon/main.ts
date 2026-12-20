@@ -1,33 +1,22 @@
-import { existsSync, unlinkSync, writeFileSync, readFileSync, openSync, closeSync, statSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { existsSync, unlinkSync } from "node:fs";
 import type { Paths } from "../core/config.js";
 import { loadConfig } from "../core/config.js";
-import { invocation } from "../core/runtime.js";
 import { Store } from "../storage/store.js";
 import { DesktopCollector } from "../collectors/desktop.js";
-import { listen, request } from "./ipc.js";
+import { listen } from "./ipc.js";
 import type { Request } from "./ipc.js";
 import { drain } from "./queue.js";
 import { Service } from "./service.js";
+import { Coordination } from "./coordination.js";
+import type { Owner } from "./coordination.js";
+import { bootInfo } from "./processes.js";
+import { ensureSupervisor } from "./supervisor.js";
+export { startDaemon, stopDaemon, supervise, setRecoveryIntent } from "./supervisor.js";
 
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-function acquire(location: Paths): void {
-  try { writeFileSync(location.pid, String(process.pid), { flag: "wx", mode: 0o600 }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const pid = Number(readFileSync(location.pid, "utf8"));
-    let alive = Number.isSafeInteger(pid) && pid > 0;
-    if (!alive && Date.now() - statSync(location.pid).mtimeMs < 5000) throw new Error("Daemon already starting");
-    if (alive) try { process.kill(pid, 0); } catch (failure) { if ((failure as NodeJS.ErrnoException).code === "ESRCH") alive = false; }
-    if (alive) throw new Error("Daemon already starting or running");
-    unlinkSync(location.pid);
-    writeFileSync(location.pid, String(process.pid), { flag: "wx", mode: 0o600 });
-  }
-}
-
-export async function runDaemon(location: Paths): Promise<void> {
-  acquire(location);
+export async function runDaemon(location: Paths, cli: string, generation: number): Promise<void> {
+  const control = new Coordination(location);
+  let owner: Owner;
+  try { owner = control.acquire("writer", generation); } catch (error) { control.close(); throw error; }
   let store: Store | undefined;
   let cleanup: ReturnType<typeof setInterval> | undefined;
   let sampling: ReturnType<typeof setTimeout> | undefined;
@@ -35,18 +24,33 @@ export async function runDaemon(location: Paths): Promise<void> {
   try {
     store = new Store(location.database);
     const database = store;
+    const boot = bootInfo();
+    if (boot) database.recordBoot(boot);
+    // Replay the durable queue before advertising readiness, including events written while offline.
+    drain(location, database);
     const desktop = new DesktopCollector();
     const service = new Service(database, location, () => desktop.status);
     let lastPrune = 0;
     let lastError: string | undefined;
     const server = await listen(location.socket, (message) => {
-      if (message.action === "stop") { setTimeout(shutdown, 20); return { stopping: true }; }
+      if (message.action === "ping") return { running: true, generation, pid: process.pid };
+      if (message.action === "stop") {
+        const data = message.data as { generation?: number; beforeGeneration?: number } | undefined;
+        if (data?.generation !== undefined && data.generation !== generation) return { stopping: false };
+        if (data?.beforeGeneration !== undefined && (generation >= data.beforeGeneration || control.state().desired)) return { stopping: false };
+        setTimeout(shutdown, 20);
+        return { stopping: true };
+      }
       if (message.action === "metrics") return { at: Date.now(), cpu: process.cpuUsage(), memory: process.memoryUsage(), uptime: process.uptime() };
-      if (message.action === "status") return { ...(service.handle(message) as object), lastError };
+      if (message.action === "status") return { ...(service.handle(message) as object), lastError, recovery: control.snapshot() };
       return service.handle(message);
     });
+    control.workerStarted(generation);
     const cycle = (): void => {
       try {
+        const state = control.state();
+        if (!state.desired || state.generation !== generation) { shutdown(); return; }
+        if (!control.owner("supervisor")) ensureSupervisor(location, cli);
         drain(location, database);
         if (Date.now() - lastPrune > 3600000) { service.handle({ action: "prune" }); lastPrune = Date.now(); }
       } catch (error) { lastError = error instanceof Error ? error.message : "Queue error"; }
@@ -70,8 +74,9 @@ export async function runDaemon(location: Paths): Promise<void> {
       server.close(() => {
         database.close();
         store = undefined;
-        if (existsSync(location.pid)) unlinkSync(location.pid);
         if (existsSync(location.socket)) unlinkSync(location.socket);
+        control.release(owner);
+        control.close();
         process.exitCode = 0;
       });
       server.unref();
@@ -79,52 +84,31 @@ export async function runDaemon(location: Paths): Promise<void> {
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
     cycle();
-    cleanup = setInterval(cycle, 3000);
-    void sample();
+    if (!stopping) { cleanup = setInterval(cycle, 3000); void sample(); }
     await new Promise<void>((resolve) => server.once("close", resolve));
   } catch (error) {
     store?.close();
-    if (existsSync(location.pid)) unlinkSync(location.pid);
+    control.release(owner);
+    control.close();
     throw error;
   }
 }
 
-export async function startDaemon(location: Paths, cli: string): Promise<void> {
-  try { await request(location.socket, { action: "ping" }, 300); return; } catch { /* start local daemon */ }
-  const fd = openSync(location.log, "a", 0o600);
-  try {
-    const [executable, ...args] = invocation(cli, "daemon", "run");
-    const child = spawn(executable, args, { detached: true, env: { ...process.env, WAGLIU_HOME: location.home }, stdio: ["ignore", fd, fd] });
-    child.unref();
-  } finally { closeSync(fd); }
-  for (let attempt = 0; attempt < 30; attempt++) {
-    await delay(100);
-    try { await request(location.socket, { action: "ping" }, 300); return; } catch { /* allow start-up */ }
-  }
-  throw new Error(`Daemon did not start. See ${location.log}`);
-}
-
-export async function stopDaemon(location: Paths): Promise<void> {
-  try { await request(location.socket, { action: "stop" }, 1000); }
-  catch (error) { if (!["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; return; }
-  for (let attempt = 0; attempt < 50; attempt++) {
-    await delay(100);
-    if (!existsSync(location.pid)) return;
-  }
-  throw new Error("Daemon did not stop in time");
-}
-
-// A stopped daemon stays stopped. Occasional offline CLI operations take the same
-// exclusive writer lock and use the domain service without starting collectors.
+// Offline CLI operations take the same transactional writer lock without starting collectors.
 export function runOffline(location: Paths, message: Request): unknown {
-  acquire(location);
+  const control = new Coordination(location);
+  let owner: Owner;
+  try { owner = control.acquire("writer", 0); } catch (error) { control.close(); throw error; }
   let store: Store | undefined;
   try {
     store = new Store(location.database);
+    const boot = bootInfo();
+    if (boot) store.recordBoot(boot);
     drain(location, store);
     return new Service(store, location).handle(message);
   } finally {
     store?.close();
-    if (existsSync(location.pid)) unlinkSync(location.pid);
+    control.release(owner);
+    control.close();
   }
 }

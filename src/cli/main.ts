@@ -11,8 +11,10 @@ import { normalizeHook, installHooks } from "../collectors/hooks.js";
 import type { AgentSource } from "../collectors/hooks.js";
 import { gitContext } from "../collectors/git.js";
 import { deliver } from "../daemon/queue.js";
+import { ensureSupervisor } from "../daemon/supervisor.js";
+import { recoveryStatus } from "../daemon/coordination.js";
 import { callService as call, daemonStatus } from "../daemon/client.js";
-import { runDaemon, startDaemon, stopDaemon } from "../daemon/main.js";
+import { runDaemon, startDaemon, stopDaemon, supervise, setRecoveryIntent } from "../daemon/main.js";
 import { APP_VERSION } from "../core/runtime.js";
 import { startup } from "./startup.js";
 
@@ -86,7 +88,7 @@ async function hook(args: string[]): Promise<void> {
     input = JSON.parse(body);
     const location = paths();
     const event = normalizeHook(provider, input, loadConfig(location));
-    if (event) await deliver(location, event);
+    if (event && !await deliver(location, event)) ensureSupervisor(location, cli);
   } catch { /* tracking must never interrupt the coding agent */ }
   finally { if (provider === "codex") process.stdout.write("{}\n"); }
 }
@@ -125,21 +127,30 @@ async function main(args: string[]): Promise<void> {
   const assigned = { issue: values.issue, project: values.project, organization: values.organization };
   switch (command) {
     case "daemon":
-      if (sub === "run") await runDaemon(location);
+      if (sub === "run") await supervise(location, cli, setRecoveryIntent(location, true).generation);
+      else if (sub === "service") { const state = recoveryStatus(location); if (state.desired) await supervise(location, cli, state.generation); }
+      else if (sub === "supervise" || sub === "worker") {
+        const generation = Number(third);
+        if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Invalid daemon generation");
+        if (sub === "supervise") await supervise(location, cli, generation);
+        else await runDaemon(location, cli, generation);
+      }
       else if (sub === "start") { await startDaemon(location, cli); console.log("Daemon running"); }
       else if (sub === "stop") { await stopDaemon(location); console.log("Daemon stopped"); }
       else throw new Error("Choose daemon start, stop or run");
       return;
     case "startup":
       if (sub !== "install" && sub !== "remove") throw new Error("Choose startup install or remove");
-      console.log(startup(location, cli, sub === "remove")); return;
+      console.log(startup(location, cli, sub === "remove"));
+      if (sub === "install") setRecoveryIntent(location, true);
+      return;
     case "setup": {
       const available = (["claude", "codex"] as AgentSource[]).filter((source) => spawnSync(source, ["--version"], { timeout: 2000, stdio: "ignore" }).status === 0);
       const sources = values.agent ? agentSources(values.agent) : available;
       for (const source of sources) json({ source, ...installHooks(source, location, cli) });
       if (!sources.length) console.log("No agent detected. Install integrations later using hooks install.");
       if (sources.includes("codex")) console.log("Review and trust the new Codex hooks using /hooks in Codex.");
-      if (values.autostart) console.log(startup(location, cli, false));
+      if (values.autostart) { console.log(startup(location, cli, false)); setRecoveryIntent(location, true); }
       if (!values["no-start"]) await startDaemon(location, cli);
       return;
     }

@@ -74,3 +74,25 @@ Gli intervalli sono attualmente proiettati dal registro degli eventi durante la 
 30 processi hook su Linux x86_64, Node.js 26.15.0, repository Git reale e monitor desktop disattivato. Mediana 52 ms, p95 55,6 ms, massimo 56,3 ms. Daemon RSS 64,1 MiB, CPU idle 0,02% nel breve campione di circa tre secondi. Questi sono dati sperimentali e possono variare con hardware e carico. Il benchmark è ripetibile tramite `npm run benchmark`.
 
 La guida MCP contiene gli strumenti e i comandi di registrazione. La guida di engineering documenta i controlli, la distribuzione e le validazioni future. Le configurazioni dei client reali nella macchina dell'utente vengono modificate solamente su richiesta esplicita tramite i comandi di registrazione. Restano aperte le verifiche di monitoraggio grafico sui sistemi reali, il rilascio macOS nativo e la copertura avanzata degli hook.
+
+## Incremento 0.3.0 — Recupero automatico e concorrenza
+
+### Review
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R7 | Supervisione e proprietà del daemon | Separati supervisore e worker, con intento persistito, generazioni e identità dei processi. Verificati riavvio dopo SIGKILL, adozione del worker dopo perdita del supervisore, avvii concorrenti e stop esplicito. |
+| R8 | Durabilità e recupero | Introdotti replay in batch transazionali, recupero dei file temporanei completi, quarantena e watermark della cancellazione. Verificati backlog superiore a mille eventi, duplicati, immutabilità dei consuntivi approvati e separazione degli intervalli tra boot. |
+| R9 | Intervalli concorrenti | Le proprietà generate hanno guidato la correzione dei confini temporali coincidenti e dell'ereditarietà del contesto dei subagenti. Verificate somme cumulative, unione del tempo trascorso, ordinamento, replay e clipping. |
+
+### Verifiche
+
+- 42 test core, CLI, MCP, diagnostica e recupero, inclusi cinque test generativi con 2.500 scenari complessivi per esecuzione. Due ulteriori test nativi con Claude Code e Codex contro endpoint locali simulati, per un totale di 44 test su Node.js 24.24.0 e 26.15.0.
+- Coverage su Node.js 26.15.0: linee 85,08%, diramazioni 69,60%, funzioni 85,37%. Gate rispettati. TypeScript, ESLint e audit npm superati.
+- Arresti forzati reali del worker, del supervisore e di entrambi i processi. Il cambio di boot è verificato tramite simulazione dell'identificativo di avvio. Rimangono da eseguire le prove di login e riavvio su macOS e quelle di rilevamento desktop nelle sessioni grafiche reali.
+
+### Benchmark 0.3.0
+
+30 processi hook su Linux x86_64, Node.js 26.15.0, contesto Git attivo e monitor desktop disattivato. Mediana 52,8 ms, p95 57 ms, massimo 57,8 ms. Worker RSS 64,4 MiB, supervisore RSS 63 MiB e CPU idle del worker 0,04%. In una prova di SIGKILL del worker il servizio è tornato disponibile in 811 ms. Le misure sono sperimentali e ripetibili con `npm run benchmark`.
+
+La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la migrazione da versioni precedenti e i limiti relativi alle evidenze degli agenti.

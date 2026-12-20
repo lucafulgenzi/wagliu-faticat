@@ -7,6 +7,7 @@ import type { Paths } from "../core/config.js";
 import { loadConfig } from "../core/config.js";
 import type { ResolvedInterval, TrackedSession } from "../core/types.js";
 import { APP_VERSION, invocation } from "../core/runtime.js";
+import type { RecoveryStatus } from "../daemon/coordination.js";
 import { callService, daemonStatus } from "../daemon/client.js";
 
 const dateInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Local calendar date (YYYY-MM-DD) anchoring the requested period");
@@ -107,9 +108,9 @@ export function createMcpServer(location: Paths, readOnlyMode = false): McpServe
     description: "Inspect the daemon and current agent activity without starting monitoring. Does not expose filesystem configuration or credentials.",
     inputSchema: {}, annotations: readOnly,
   }, async () => {
-    const status = await daemonStatus(location) as { running: boolean; desktop?: string; active?: unknown[] };
+    const status = await daemonStatus(location) as { running: boolean; reachable?: boolean; desktop?: string; active?: unknown[]; recovery?: RecoveryStatus; queue?: { pending: number; temporary: number; quarantined: number } };
     const config = loadConfig(location);
-    return result({ running: status.running, paused: config.paused, desktop: status.desktop ?? "daemon stopped", active: status.active ?? [], retentionDays: config.retentionDays });
+    return result({ running: status.running, reachable: status.reachable, paused: config.paused, desktop: status.desktop ?? (status.recovery?.workerPid ? "daemon unreachable" : "daemon stopped"), active: status.active ?? [], retentionDays: config.retentionDays, recovery: status.recovery, queue: status.queue });
   });
 
   if (!readOnlyMode) {

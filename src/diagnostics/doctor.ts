@@ -8,6 +8,7 @@ import { hookNames, hookSettingsPath, managedHookNames } from "../collectors/hoo
 import type { AgentSource } from "../collectors/hooks.js";
 import { daemonStatus } from "../daemon/client.js";
 import { APP_VERSION } from "../core/runtime.js";
+import type { RecoveryStatus } from "../daemon/coordination.js";
 import { STORAGE_SCHEMA_VERSION } from "../storage/store.js";
 
 export type Check = { id: string; status: "ok" | "warning" | "error" | "info"; message: string };
@@ -84,8 +85,14 @@ export async function diagnose(location: Paths): Promise<{ version: string; chec
     }
   } catch { checks.push({ id: "config", status: "error", message: "Invalid configuration" }); }
   try {
-    const status = await daemonStatus(location) as { running: boolean; desktop?: string; lastError?: string };
+    const status = await daemonStatus(location) as { running: boolean; reachable?: boolean; desktop?: string; lastError?: string; recovery?: RecoveryStatus; queue?: { pending: number; temporary: number; quarantined: number } };
     checks.push({ id: "daemon", status: status.running ? "ok" : "info", message: status.running ? "Daemon reachable" : "Daemon stopped; diagnosis did not start it" });
+    if (!status.running && status.reachable === false && status.recovery?.workerPid) checks.push({ id: "daemon.socket", status: "warning", message: "Worker process is present but its IPC endpoint is unreachable" });
+    if (status.recovery) {
+      const recovery = status.recovery;
+      checks.push({ id: "daemon.recovery", status: recovery.desired && (!recovery.supervisorPid || !recovery.workerPid) ? "warning" : "ok", message: recovery.desired ? `Automatic recovery enabled; ${recovery.restartCount} recorded restarts${recovery.lastFailure ? `; last failure: ${recovery.lastFailure}` : ""}` : "Recovery is stopped until explicitly started" });
+    }
+    if (status.queue) checks.push({ id: "daemon.queue", status: status.queue.pending || status.queue.temporary || status.queue.quarantined ? "warning" : "ok", message: `${status.queue.pending} pending, ${status.queue.temporary} temporary, ${status.queue.quarantined} quarantined events` });
     if (status.desktop) checks.push({ id: "desktop.live", status: status.desktop.includes("unavailable") ? "warning" : "info", message: status.desktop });
     if (status.lastError) checks.push({ id: "daemon.error", status: "warning", message: "The daemon reported a recent collector or queue error; inspect status locally" });
   } catch { checks.push({ id: "daemon", status: "error", message: "Daemon socket did not respond correctly" }); }

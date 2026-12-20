@@ -147,3 +147,5 @@ Il connettore dovrà conservare una relazione stabile fra voce approvata, revisi
 ## Server MCP (dalla 0.2.0)
 
 Il trasporto stdio ufficiale MCP e la CLI utilizzano lo stesso servizio locale e lo stesso lock del writer. Le risposte MCP riducono i metadati esposti ai soli riferimenti utili e i risultati sono paginati. Le consultazioni funzionano anche senza daemon e non attivano i collettori. Si veda [Server MCP](mcp.md) per strumenti e configurazione.
+
+Dalla versione 0.3.0 la gestione del ciclo di vita è affidata a un supervisore locale. Un database tecnico separato conserva l’intento e i lock dei processi, mentre l’archivio delle attività mantiene i riferimenti di reboot e il replay durevole. Consultare [Recupero e concorrenza](recovery.md) per i dettagli e le limitazioni.

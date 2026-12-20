@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdirSync, unlinkSync } from "node:fs";
-import { resolve, join, posix } from "node:path";
+import { resolve, posix } from "node:path";
 import { loadConfig, saveConfig, validateConfig } from "../core/config.js";
 import type { Paths } from "../core/config.js";
 import { reconstruct } from "../core/intervals.js";
@@ -8,7 +7,7 @@ import { applyCorrections, assignment, computeReport } from "../core/report.js";
 import type { ActivityKind, Assignment, Correction, Interval, Range, SessionAssignment } from "../core/types.js";
 import type { Store } from "../storage/store.js";
 import type { Request } from "./ipc.js";
-import { drain } from "./queue.js";
+import { drain, purgeQueue, queueStatus } from "./queue.js";
 
 function object(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected request data");
@@ -74,7 +73,7 @@ export class Service {
         drain(this.location, this.store);
         const config = loadConfig(this.location);
         const active = reconstruct(this.store.events({ start: Date.now() - 7 * 86400000, end: Date.now() }), config.sampleSeconds).active.map((item) => ({ ...item, stale: Date.now() - item.lastAt > 600000 }));
-        return { running: true, config, desktop: this.desktopStatus(), active, database: this.location.database };
+        return { running: true, config, desktop: this.desktopStatus(), active, queue: queueStatus(this.location), database: this.location.database };
       }
       case "sessions.list": {
         drain(this.location, this.store);
@@ -200,9 +199,7 @@ export class Service {
       case "purge": {
         if (object(message.data).all !== true) throw new Error("Use purge --all to explicitly remove local history");
         this.store.purge();
-        for (const file of readdirSync(this.location.queue)) if (file.endsWith(".json") || file.endsWith(".invalid")) {
-          try { unlinkSync(join(this.location.queue, file)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-        }
+        purgeQueue(this.location);
         return true;
       }
       default: throw new Error(`Unknown action: ${message.action}`);

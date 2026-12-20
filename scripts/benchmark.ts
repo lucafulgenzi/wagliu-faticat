@@ -32,9 +32,25 @@ try {
   }
   times.sort((a, b) => a - b);
   const percentile = (q: number): number => Math.round(times[Math.max(0, Math.ceil(times.length * q) - 1)]! * 10) / 10;
+  const status = await request(location.socket, { action: "status" }) as { recovery?: { supervisorPid?: number; workerPid?: number } };
+  const supervisorPid = status.recovery?.supervisorPid;
   const before = await metric();
   await delay(3100);
   const after = await metric();
   const idleCpuPercent = ((after.cpu.user + after.cpu.system) - (before.cpu.user + before.cpu.system)) / ((after.at - before.at) * 10);
-  console.log(JSON.stringify({ platform: process.platform, architecture: process.arch, node: process.version, samples, gitContext: true, desktopMonitoring: false, hookMedianMs: percentile(0.5), hookP95Ms: percentile(0.95), hookMaxMs: percentile(1), daemonRssMiB: Math.round(after.memory.rss / 1048576 * 10) / 10, idleCpuPercent: Math.round(idleCpuPercent * 100) / 100, databaseBytes: size(location.database), walBytes: size(`${location.database}-wal`) }, null, 2));
+  const supervisorRss = supervisorPid ? Number(execFileSync("ps", ["-p", String(supervisorPid), "-o", "rss="], { encoding: "utf8" }).trim()) / 1024 : undefined;
+  const workerPid = status.recovery?.workerPid;
+  if (!workerPid) throw new Error("Supervisor did not register a worker for the benchmark");
+  const recoveryStart = performance.now();
+  process.kill(workerPid, "SIGKILL");
+  let workerRecoveryMs: number | undefined;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await delay(100);
+    try {
+      const recovered = await request(location.socket, { action: "ping" }, 250) as { pid?: number };
+      if (recovered.pid && recovered.pid !== workerPid) { workerRecoveryMs = Math.round(performance.now() - recoveryStart); break; }
+    } catch { /* wait for supervisor recovery */ }
+  }
+  if (workerRecoveryMs === undefined) throw new Error("Worker failed to recover during benchmark");
+  console.log(JSON.stringify({ platform: process.platform, architecture: process.arch, node: process.version, samples, gitContext: true, desktopMonitoring: false, hookMedianMs: percentile(0.5), hookP95Ms: percentile(0.95), hookMaxMs: percentile(1), daemonRssMiB: Math.round(after.memory.rss / 1048576 * 10) / 10, supervisorRssMiB: supervisorRss === undefined ? undefined : Math.round(supervisorRss * 10) / 10, idleCpuPercent: Math.round(idleCpuPercent * 100) / 100, workerRecoveryMs, databaseBytes: size(location.database), walBytes: size(`${location.database}-wal`) }, null, 2));
 } finally { try { run(["daemon", "stop"]); } finally { rmSync(directory, { recursive: true, force: true }); } }

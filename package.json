@@ -1,6 +1,6 @@
 {
   "name": "wagliu-faticat",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Local-first time tracking for human and AI development activity",
   "type": "module",
@@ -18,11 +18,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js",
+    "test": "npm run build && node --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js dist/test/concurrency.test.js dist/test/recovery.test.js",
     "prepack": "npm run build",
     "test:agents": "npm run build && WAGLIU_NATIVE_TESTS=1 node --test dist/test/agent-native.test.js",
     "lint": "eslint src test scripts",
-    "coverage": "npm run build && mkdir -p coverage && node --experimental-test-coverage --test-coverage-include=\"dist/src/**\" --test-coverage-lines=80 --test-coverage-branches=65 --test-coverage-functions=80 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js",
+    "coverage": "npm run build && mkdir -p coverage && node --experimental-test-coverage --test-coverage-include=\"dist/src/**\" --test-coverage-lines=80 --test-coverage-branches=65 --test-coverage-functions=80 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js dist/test/concurrency.test.js dist/test/recovery.test.js",
     "benchmark": "npm run build && node dist/scripts/benchmark.js",
     "build:binary": "npm run build && node dist/scripts/build-binary.js",
     "test:binary": "node dist/scripts/test-binary.js",
@@ -32,6 +32,7 @@
     "@types/node": "^24.0.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
+    "fast-check": "^5.0.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.76.0"
   },

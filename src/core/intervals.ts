@@ -1,18 +1,38 @@
 import { uniqueCandidates } from "./events.js";
 import type { ActivityEvent, ActivityKind, Interval } from "./types.js";
 
-type OpenInterval = { interval: Interval; lastAt: number; branch?: string };
+type OpenInterval = { interval: Interval; lastAt: number; actorIdentity: string; branch?: string };
 
 function actorKey(event: ActivityEvent): string {
   return `${event.source}:${event.session}:${event.agent ?? "main"}`;
 }
 
+function actorIdentity(event: ActivityEvent): string {
+  return JSON.stringify([event.source, event.session, event.agent ?? null]);
+}
+
 function streamKey(event: ActivityEvent): string {
-  return `${actorKey(event)}:${event.turn ?? "current"}`;
+  return JSON.stringify([event.source, event.session, event.agent ?? null, event.turn ?? null]);
+}
+
+const terminalEvents = new Set(["turn.completed", "turn.interrupted", "turn.failed", "agent.completed"]);
+function priority(event: ActivityEvent): number {
+  if (event.type === "system.rebooted") return 0;
+  if (event.type === "session.started") return 1;
+  if (event.type === "turn.started") return 2;
+  if (event.type === "agent.started") return 3;
+  if (event.type === "permission.requested") return 4;
+  if (terminalEvents.has(event.type)) return 6;
+  if (event.type === "session.ended") return 7;
+  return 5;
+}
+
+function desktopEpoch(session: string): string {
+  return session.replace(/:\d{4}-\d{2}-\d{2}$/, "");
 }
 
 function makeInterval(event: ActivityEvent, kind: ActivityKind, context?: Interval, estimated = false): OpenInterval {
-  return { lastAt: event.at, branch: event.branch, interval: {
+  return { lastAt: event.at, actorIdentity: actorIdentity(event), branch: event.branch, interval: {
     id: `${event.id}:${kind}`, start: event.at, end: event.at, kind, source: event.source,
     session: event.session, actor: actorKey(event), repository: event.repository ?? context?.repository,
     worktree: event.worktree ?? context?.worktree, directory: event.directory ?? context?.directory, app: event.app ?? context?.app,
@@ -45,17 +65,22 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
     if (human) close(human, Math.min(end, human.lastAt + sampleSeconds * 2000), true, reason);
     human = undefined;
   };
-  for (const event of [...events].sort((a, b) => a.at - b.at)) {
+  const unique = [...new Map(events.map((event) => [event.id, event])).values()];
+  const sameTimeTerminals = new Map(unique.filter((event) => terminalEvents.has(event.type) && event.turn).map((event) => [`${streamKey(event)}:${event.at}`, event]));
+  for (const event of unique.sort((a, b) => a.at - b.at || priority(a) - priority(b))) {
     if (event.source === "desktop") {
       if (event.type === "human.active") {
         const sameContext = human && human.interval.session === event.session && human.interval.app === event.app && human.interval.repository === event.repository
           && JSON.stringify(human.interval.candidates) === JSON.stringify(event.candidates);
-        if (human && (!sameContext || event.at - human.lastAt > sampleSeconds * 2000)) closeHuman(event.at, "sampled desktop activity");
+        if (human && (desktopEpoch(human.interval.session) !== desktopEpoch(event.session) || event.at - human.lastAt > sampleSeconds * 2000)) closeHuman(human.lastAt, "desktop collector resumed after gap");
+        else if (human && !sameContext) closeHuman(event.at, "sampled desktop activity");
         if (!human) human = makeInterval(event, "human", undefined, true);
         else touch(human, event);
-      } else if (["human.idle", "system.suspended", "system.resumed", "monitor.paused"].includes(event.type)) closeHuman(event.at, "desktop inactive or suspended");
-      if (event.type === "monitor.paused") {
-        for (const open of active.values()) close(open, event.at, true, "tracking paused");
+      } else if (event.type === "system.rebooted" || event.type === "system.suspended" || event.type === "system.resumed") {
+        if (human) closeHuman(human.lastAt, "desktop interrupted");
+      } else if (["human.idle", "monitor.paused"].includes(event.type)) closeHuman(event.at, "desktop inactive or paused");
+      if (event.type === "monitor.paused" || event.type === "system.rebooted") {
+        for (const open of active.values()) close(open, event.type === "system.rebooted" ? open.lastAt : event.at, true, event.type === "system.rebooted" ? "system reboot; last activity observed" : "tracking paused");
         active.clear();
         sessionContext.clear();
         turnContext.clear();
@@ -65,17 +90,20 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
     const sessionKey = `${event.source}:${event.session}`;
     const key = streamKey(event);
     // Claude may omit turn IDs for subagent lifecycle events. Match their actor separately.
-    const existingKey = active.has(key) ? key : [...active.keys()].find((item) => item.startsWith(`${actorKey(event)}:`) && (!event.turn || event.type === "agent.completed"));
+    const untaggedKey = streamKey({ ...event, turn: undefined });
+    const existingKey = active.has(key) ? key : !event.turn
+      ? [...active.entries()].find(([, item]) => item.actorIdentity === actorIdentity(event))?.[0]
+      : event.type === "agent.completed" && active.has(untaggedKey) ? untaggedKey : undefined;
     const current = existingKey ? active.get(existingKey) : undefined;
     const removeCurrent = (): void => { if (existingKey) active.delete(existingKey); };
     const context = sessionContext.get(sessionKey);
     const kind = event.agent ? "subagent" : "ai";
     if (event.type === "session.started") {
-      if (event.startReason && event.startReason !== "compact") for (const [openKey, open] of active) {
-        if (open.interval.source === event.source && open.interval.session === event.session) {
-          close(open, open.lastAt, true, "session restarted");
-          active.delete(openKey);
+      if (event.startReason && event.startReason !== "compact") {
+        for (const [openKey, open] of active) {
+          if (open.interval.source === event.source && open.interval.session === event.session) { close(open, open.lastAt, true, "session restarted"); active.delete(openKey); }
         }
+        for (const [turnKey, previous] of turnContext) if (previous.source === event.source && previous.session === event.session) turnContext.delete(turnKey);
       }
       sessionContext.set(sessionKey, event);
       continue;
@@ -94,8 +122,15 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
     }
     if (event.type === "turn.started" || event.type === "agent.started") {
       if (current && (event.agent || event.turn) && existingKey === key) { touch(current, event); continue; }
-      if (current) { close(current, Math.min(event.at, current.lastAt), true, "missing previous activity end"); removeCurrent(); }
-      const parent = event.type === "agent.started" ? [...active.values()].find((item) => item.interval.source === event.source && item.interval.session === event.session && item.interval.kind === "ai")?.interval : undefined;
+      for (const [openKey, open] of active) {
+        if (open.actorIdentity !== actorIdentity(event)) continue;
+        const terminal = sameTimeTerminals.get(`${openKey}:${event.at}`);
+        if (terminal) { touch(open, terminal); close(open, terminal.at); }
+        else close(open, Math.min(event.at, open.lastAt), true, "missing previous activity end");
+        active.delete(openKey);
+        turnContext.delete(openKey);
+      }
+      const parent = event.type === "agent.started" ? [...active.values()].find((item) => item.actorIdentity === actorIdentity({ ...event, agent: undefined }))?.interval : undefined;
       const fallback = parent ?? (context && !event.repository ? makeInterval(context, kind).interval : undefined);
       const opened = makeInterval(event, kind, fallback);
       active.set(key, opened);

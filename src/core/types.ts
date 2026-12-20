@@ -1,7 +1,7 @@
 export const eventTypes = [
   "session.started", "session.ended", "turn.started", "turn.completed", "turn.interrupted", "turn.failed",
   "tool.started", "tool.completed", "permission.requested", "activity.resumed", "agent.started", "agent.completed",
-  "context.changed", "human.active", "human.idle", "system.suspended", "system.resumed", "monitor.paused",
+  "context.changed", "human.active", "human.idle", "system.suspended", "system.resumed", "system.rebooted", "monitor.paused",
 ] as const;
 export type EventType = typeof eventTypes[number];
 export type EvidenceSource = "prompt" | "branch" | "commit" | "window" | "manual";
