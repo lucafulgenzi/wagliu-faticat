@@ -58,6 +58,7 @@ flowchart TD
 
 - Eseguibili precompilati e distributori per le piattaforme supportate.
 - Collettori IDE, terminale, browser ed eventuale OpenTelemetry.
+- Integrazione Google Antigravity (App, CLI e IDE): adapter dedicato per gli hook del ciclo di esecuzione, normalizzazione delle sessioni e delle evidenze Jira, verifica della compatibilità MCP e test nativi di durata, concorrenza e recupero. Da pianificare dopo il consolidamento dei collettori esistenti. [Hook Antigravity](https://antigravity.google/docs/hooks/) · [MCP Antigravity](https://antigravity.google/docs/mcp/).
 - OCR e classificazione semantica locale per attività non attribuite, guidati dai risultati dell'MVP.
 - Connettori autorizzati per calendari, Jira e altri strumenti di project management.
 - Sincronizzazione dei worklog Jira Cloud e Data Center, riconciliazione, retry offline, autorizzazioni e gestione delle credenziali.
