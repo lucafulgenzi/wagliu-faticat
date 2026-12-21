@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
+    branches:
+      - '**'
   pull_request:
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '17 4 * * 1'
@@ -28,10 +31,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd0e94f9c5ce # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
+          package-manager-cache: ${{ github.ref_type != 'tag' }}
       - run: npm ci
       - run: npm run check
       - run: npm run lint
@@ -78,10 +82,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd0e94f9c5ce # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-          cache: npm
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
+          package-manager-cache: ${{ github.ref_type != 'tag' }}
       - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=moderate
       - if: always()
@@ -101,10 +106,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd0e94f9c5ce # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-          cache: npm
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
+          package-manager-cache: ${{ github.ref_type != 'tag' }}
       - run: npm ci
       - run: |
           mkdir -p artifacts

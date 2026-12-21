@@ -146,3 +146,13 @@ La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la m
 
 - 55 test core e CLI superati, inclusi i 3.000 scenari generativi. Coverage linee 86,82%, diramazioni 75,08%, funzioni 88,60%. TypeScript, ESLint e audit npm superati.
 - Entrambi i test dei client nativi superati su Node.js 24.24.0 e 26.15.0. Verificato l'eseguibile standalone Linux x64. La previsualizzazione npm ha confermato una distribuzione composta da codice compilato, documentazione, manifest e licenza, senza archivi locali o file di credenziali.
+
+## Automazione delle pubblicazioni npm
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R20 | Affidabilità della CI | Diagnosticato il fallimento di GitHub Actions durante la risoluzione di `setup-node`; il riferimento conteneva un errore di un carattere. Verificati i riferimenti delle azioni ufficiali e corretto il commit. |
+| R21 | Integrità della distribuzione | La pubblicazione da tag riusa la CI multipiattaforma e distribuisce l'artifact npm già installato e verificato dal relativo smoke test, dopo controllo di versione e provenienza del commit da `main`. I permessi OIDC sono limitati al job di pubblicazione; disabilitata la cache nelle esecuzioni dei tag. |
+
+- Validazione dei workflow con actionlint 1.7.12. TypeScript, ESLint, 55 test core/CLI, gate di coverage (linee 86,82%, diramazioni 74,98%, funzioni 88,60%) e audit npm superati su Node.js 26.15.0. Superati anche i due test nativi e gli smoke test del pacchetto npm e del binario Linux.
+- La verifica effettiva del Trusted Publishing richiede una nuova versione npm, dopo la registrazione iniziale del pacchetto e del relativo publisher OIDC.

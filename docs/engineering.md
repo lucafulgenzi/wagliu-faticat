@@ -19,9 +19,9 @@ Le istruzioni in `AGENTS.md` impongono revisioni a ogni incremento significativo
 
 ## CI multipiattaforma
 
-La pipeline [GitHub Actions](../.github/workflows/ci.yml) verifica Linux e macOS sulle linee Node.js 24 e 26, esegue lint, compilazione, test, gate di coverage, audit, benchmark, verifica dei pacchetti ed eseguibili. Il controllo si esegue su push, pull request, avvio manuale e schedulazione settimanale.
+La pipeline [GitHub Actions](../.github/workflows/ci.yml) verifica Linux e macOS sulle linee Node.js 24 e 26, esegue lint, compilazione, test, gate di coverage, audit, benchmark, verifica dei pacchetti ed eseguibili. Il controllo si esegue su push dei branch, pull request, avvio manuale, schedulazione settimanale e durante la procedura di pubblicazione.
 
-Le azioni di CI sono vincolate a commit specifici e la pipeline non dispone di permessi di scrittura sul repository. I risultati vengono conservati come artifact di CI. La validazione sintattica locale è effettuata con actionlint. La pipeline è predisposta per una futura repository GitHub e la sua effettiva esecuzione sulle macchine hosted richiede l'attivazione su un remote GitHub.
+Le azioni di CI sono vincolate a commit specifici e la pipeline non dispone di permessi di scrittura sul repository. I risultati vengono conservati come artifact di CI. La validazione sintattica locale è effettuata con actionlint.
 
 ## Pacchetto npm
 
@@ -33,7 +33,22 @@ npm pack --pack-destination artifacts
 npm run test:package
 ```
 
-Il test installa il tarball in un prefisso temporaneo e verifica la CLI e il server MCP risultanti. La licenza è MIT. La pubblicazione sul registry non è eseguita dalla pipeline.
+Il test installa il tarball in un prefisso temporaneo e verifica la CLI e il server MCP risultanti. La licenza è MIT.
+
+### Pubblicazione su npm
+
+La [pipeline di pubblicazione](../.github/workflows/publish.yml) si attiva al push di un tag stabile `vMAJOR.MINOR.PATCH` del repository ufficiale. Richiede il completamento dell'intera CI, verifica la corrispondenza tra tag e versione del manifest e che il commit appartenga alla storia di `main`. Pubblica esattamente il tarball verificato dalla CI su Linux/Node.js 24. La cache delle dipendenze è disabilitata nelle esecuzioni dei tag.
+
+Per una nuova versione, aggiornare la versione del manifest, del lockfile e del runtime, completare i test e integrare le modifiche in `main`. Creare e inviare il tag corrispondente alla nuova versione. Per esempio, per la futura versione 0.4.4:
+
+```bash
+git tag -a v0.4.4 -m "Release 0.4.4"
+git push origin v0.4.4
+```
+
+La pubblicazione usa [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) con OIDC, con autorizzazione limitata al repository `lucafulgenzi/wagliu-faticat` e al workflow `publish.yml`. Soltanto il job di pubblicazione richiede `id-token: write`. Per una nuova registrazione del pacchetto è necessaria la prima pubblicazione autenticata, seguita dalla configurazione del trusted publisher nelle impostazioni npm. Non serve un token npm persistente nei secret di GitHub.
+
+Se una release fallisce, consultare i risultati della pipeline prima di ritentare il job. Le versioni npm sono immutabili: eventuali correzioni richiedono un incremento di versione.
 
 ## Eseguibili standalone
 
