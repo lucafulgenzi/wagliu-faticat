@@ -4,7 +4,7 @@ export const eventTypes = [
   "context.changed", "human.active", "human.idle", "system.suspended", "system.resumed", "system.rebooted", "monitor.paused",
 ] as const;
 export type EventType = typeof eventTypes[number];
-export type EvidenceSource = "prompt" | "branch" | "commit" | "window" | "manual";
+export type EvidenceSource = "prompt" | "session" | "branch" | "commit" | "window" | "manual";
 export type Candidate = { key: string; source: EvidenceSource };
 export type ActivityEvent = {
   id: string;

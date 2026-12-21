@@ -2,6 +2,11 @@ import { uniqueCandidates } from "./events.js";
 import type { ActivityEvent, ActivityKind, Interval } from "./types.js";
 
 type OpenInterval = { interval: Interval; lastAt: number; actorIdentity: string; branch?: string };
+type SessionHint = { key: string; worktree?: string; repository?: string; branch?: string; suspended?: boolean };
+
+function sameWorkspace(hint: SessionHint, event: ActivityEvent): boolean {
+  return hint.repository === event.repository && hint.worktree === event.worktree && hint.branch === event.branch;
+}
 
 function actorKey(event: ActivityEvent): string {
   return `${event.source}:${event.session}:${event.agent ?? "main"}`;
@@ -44,6 +49,15 @@ function makeInterval(event: ActivityEvent, kind: ActivityKind, context?: Interv
 function touch(open: OpenInterval, event: ActivityEvent): void {
   open.lastAt = Math.max(open.lastAt, event.at);
   open.interval.eventIds.push(event.id);
+  // An inherited issue is reliable only while the observed workspace remains the same.
+  const workspaceChanged = (event.worktree !== undefined && open.interval.worktree !== undefined && event.worktree !== open.interval.worktree)
+    || (event.repository !== undefined && open.interval.repository !== undefined && event.repository !== open.interval.repository);
+  const branchChanged = event.branch !== undefined && open.branch !== undefined && event.branch !== open.branch;
+  if (workspaceChanged || branchChanged) {
+    const branchKeys = [...new Set(event.candidates.filter((candidate) => candidate.source === "branch").map((candidate) => candidate.key))];
+    const confirmsIssue = branchKeys.length === 1 && open.interval.candidates.some((candidate) => candidate.source === "session" && candidate.key === branchKeys[0]);
+    if (workspaceChanged || !confirmsIssue) open.interval.candidates = open.interval.candidates.filter((candidate) => candidate.source !== "session");
+  }
   open.interval.candidates = uniqueCandidates([...open.interval.candidates, ...event.candidates]);
   open.interval.repository ??= event.repository;
   open.interval.worktree ??= event.worktree;
@@ -55,6 +69,7 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
   const intervals: Interval[] = [];
   const active = new Map<string, OpenInterval>();
   const sessionContext = new Map<string, ActivityEvent>();
+  const sessionHints = new Map<string, SessionHint>();
   const turnContext = new Map<string, Interval>();
   const closed = new Set<string>();
   let human: OpenInterval | undefined;
@@ -84,6 +99,7 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
         for (const open of active.values()) close(open, event.type === "system.rebooted" ? open.lastAt : event.at, true, event.type === "system.rebooted" ? "system reboot; last activity observed" : "tracking paused");
         active.clear();
         sessionContext.clear();
+        sessionHints.clear();
         turnContext.clear();
       }
       continue;
@@ -106,6 +122,12 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
         }
         for (const [turnKey, previous] of turnContext) if (previous.source === event.source && previous.session === event.session) turnContext.delete(turnKey);
       }
+      const hint = sessionHints.get(sessionKey);
+      if (hint) {
+        const resumes = event.startReason === "resume" || event.startReason === "compact";
+        if (!sameWorkspace(hint, event) || (hint.suspended && !resumes) || ["startup", "clear", "reset", "fork"].includes(event.startReason ?? "")) sessionHints.delete(sessionKey);
+        else if (resumes) sessionHints.set(sessionKey, { ...hint, suspended: false });
+      }
       sessionContext.set(sessionKey, event);
       continue;
     }
@@ -118,6 +140,8 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
         }
       }
       sessionContext.delete(sessionKey);
+      const hint = sessionHints.get(sessionKey);
+      if (hint) sessionHints.set(sessionKey, { ...hint, suspended: true });
       for (const [turnKey, previous] of turnContext) if (previous.source === event.source && previous.session === event.session) turnContext.delete(turnKey);
       continue;
     }
@@ -142,13 +166,23 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       }
       const parent = event.type === "agent.started" ? [...active.values()].find((item) => item.actorIdentity === actorIdentity({ ...event, agent: undefined }))?.interval : undefined;
       const fallback = parent ?? (context && !event.repository ? makeInterval(context, kind).interval : undefined);
-      const opened = makeInterval(event, kind, fallback);
+      let attributed = event;
+      if (event.type === "turn.started" && !event.agent) {
+        const promptKeys = [...new Set(event.candidates.filter((candidate) => candidate.source === "prompt").map((candidate) => candidate.key))];
+        const hint = sessionHints.get(sessionKey);
+        if (promptKeys.length === 1) sessionHints.set(sessionKey, { key: promptKeys[0]!, repository: event.repository, worktree: event.worktree, branch: event.branch });
+        else if (promptKeys.length > 1 || (hint && (hint.suspended || !sameWorkspace(hint, event)))) sessionHints.delete(sessionKey);
+        else if (hint) attributed = { ...event, candidates: uniqueCandidates([...event.candidates, { key: hint.key, source: "session" }]) };
+      }
+      const opened = makeInterval(attributed, kind, fallback);
       active.set(key, opened);
       turnContext.set(key, opened.interval);
       continue;
     }
     if (event.type === "context.changed") {
       sessionContext.set(sessionKey, event);
+      const hint = sessionHints.get(sessionKey);
+      if (hint && !sameWorkspace(hint, event)) sessionHints.delete(sessionKey);
       if (current && (event.worktree !== current.interval.worktree || (event.branch !== undefined && event.branch !== current.branch))) {
         close(current, event.at, true, "context changed");
         removeCurrent();

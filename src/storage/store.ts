@@ -6,7 +6,7 @@ import { validateEvent } from "../core/events.js";
 import type { BootInfo } from "../daemon/processes.js";
 import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext, SessionAssignment, TrackedSession } from "../core/types.js";
 
-export const STORAGE_SCHEMA_VERSION = 5;
+export const STORAGE_SCHEMA_VERSION = 6;
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -38,12 +38,18 @@ export class Store {
       CREATE TABLE IF NOT EXISTS session_assignments (session TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS session_assignment_history (id INTEGER PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS runtime_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS attribution_replay (interval_id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
       PRAGMA user_version = ${STORAGE_SCHEMA_VERSION};`);
       if (version < 2) this.db.exec("INSERT OR REPLACE INTO event_streams SELECT session, MIN(at), MAX(at) FROM events GROUP BY session");
       if (version < 3) this.db.exec(`ALTER TABLE project_rules RENAME TO project_rules_legacy;
         CREATE TABLE project_rules (repository TEXT NOT NULL, path_prefix TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(repository, path_prefix));
         INSERT INTO project_rules(repository,path_prefix,body) SELECT repository,'',body FROM project_rules_legacy;
         DROP TABLE project_rules_legacy;`);
+      if (version < 6) {
+        // Existing drafts retain their attribution until the user expressly replays them.
+        const latest = this.db.prepare("SELECT MAX(at) AS last_at FROM events").get()?.last_at;
+        if (typeof latest === "number") this.db.prepare("INSERT INTO runtime_metadata(key,value) VALUES('attribution_legacy_through',?) ON CONFLICT(key) DO NOTHING").run(String(latest));
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       try { this.db.exec("ROLLBACK"); } catch { /* initialization failed before transaction */ }
@@ -158,6 +164,22 @@ export class Store {
     return this.db.prepare("SELECT body FROM correction_history WHERE interval_id=? ORDER BY id DESC").all(id).map((row) => JSON.parse(String(row.body)) as Correction[]);
   }
 
+  attributionState(): { legacyThrough?: number; replayed: Set<string> } {
+    const boundary = this.db.prepare("SELECT value FROM runtime_metadata WHERE key='attribution_legacy_through'").get();
+    return { legacyThrough: boundary ? Number(boundary.value) : undefined, replayed: new Set(this.db.prepare("SELECT interval_id FROM attribution_replay").all().map((row) => String(row.interval_id))) };
+  }
+
+  markAttributionReplayed(ids: string[]): number {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const statement = this.db.prepare("INSERT INTO attribution_replay(interval_id,applied_at) VALUES (?,?) ON CONFLICT(interval_id) DO NOTHING");
+      const now = Date.now();
+      const applied = ids.reduce((count, id) => count + Number(statement.run(id, now).changes), 0);
+      this.db.exec("COMMIT");
+      return applied;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
   correct(id: string, corrections: Correction[]): void {
     const body = JSON.stringify(corrections);
     const time = Date.now();
@@ -240,7 +262,7 @@ export class Store {
   purge(): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec("DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; DELETE FROM runtime_metadata;");
+      this.db.exec("DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; DELETE FROM runtime_metadata; DELETE FROM attribution_replay;");
       this.db.prepare("INSERT INTO runtime_metadata(key,value) VALUES('purged_before',?)").run(String(Date.now()));
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }

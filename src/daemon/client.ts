@@ -9,7 +9,7 @@ export function daemonUnavailable(error: unknown): boolean {
   return ["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "");
 }
 
-const readActions = new Set(["report", "approved", "sessions.list", "projects", "config.get", "status", "metrics"]);
+const readActions = new Set(["report", "replay.preview", "approved", "sessions.list", "projects", "config.get", "status", "metrics"]);
 export function interruptedTransport(error: unknown): boolean {
   return ["ECONNRESET", "EPIPE", "ETIMEDOUT"].includes((error as NodeJS.ErrnoException).code ?? "") || (error instanceof Error && /^(Daemon closed connection|Local daemon request timed out)$/.test(error.message));
 }

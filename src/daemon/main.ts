@@ -102,9 +102,11 @@ export function runOffline(location: Paths, message: Request): unknown {
   let store: Store | undefined;
   try {
     store = new Store(location.database);
-    const boot = bootInfo();
-    if (boot) store.recordBoot(boot);
-    drain(location, store);
+    if (message.action !== "replay.preview") {
+      const boot = bootInfo();
+      if (boot) store.recordBoot(boot);
+      drain(location, store);
+    }
     return new Service(store, location).handle(message);
   } finally {
     store?.close();

@@ -139,7 +139,7 @@ test("pausing terminates open activity and avoids charging the gap", () => {
 });
 
 test("conflicting candidates stay unresolved, with manually assignable splits", () => {
-  const intervals = reconstruct([event("turn.started", 0, { candidates: [candidate, { source: "branch", key: "APP-456" }] }), event("turn.completed", hour)]).intervals;
+  const intervals = reconstruct([event("turn.started", 0, { candidates: [candidate, { source: "prompt", key: "APP-456" }] }), event("turn.completed", hour)]).intervals;
   const original = intervals[0]!;
   assert.equal(applyCorrections(intervals, [], new Map())[0]?.confidence, "conflict");
   const edits = new Map([[original.id, [{ issue: "APP-123", start, end: start + 15 * minute }, { issue: "APP-456", start: start + 15 * minute, end: start + hour }]]]);
@@ -148,6 +148,100 @@ test("conflicting candidates stay unresolved, with manually assignable splits", 
   assert.equal(resolved[0]?.issue, "APP-123");
   assert.equal(resolved[1]?.issue, "APP-456");
   assert.equal(computeReport(resolved, { start, end: start + hour }, defaults.policy).totalMs, hour);
+});
+
+test("an explicit issue wins over a stale branch and carries across turns in the same workspace only", () => {
+  const branch: Candidate = { source: "branch", key: "APP-53" };
+  const prompt: Candidate = { source: "prompt", key: "APP-54" };
+  const workspace = { repository: "/workspace/example-project/.git", worktree: "/workspace/example-project", branch: "feature/APP-53" };
+  const turn = (offset: number, candidates: Candidate[], options: Partial<ActivityEvent> = {}) => [
+    event("turn.started", offset * minute, { ...workspace, ...options, candidates }),
+    event("turn.completed", (offset + 1) * minute, { ...workspace, ...options, candidates: candidates.filter((item) => item.source === "branch") }),
+  ];
+  const data = report([
+    ...turn(0, [branch, prompt]),
+    ...turn(2, [branch]),
+    ...turn(4, [branch], { session: "other-chat" }),
+    ...turn(6, [branch, { source: "prompt", key: "APP-55" }]),
+    ...turn(8, [branch]),
+    ...turn(10, [branch, { source: "prompt", key: "APP-56" }, { source: "prompt", key: "APP-57" }]),
+    ...turn(12, [branch]),
+    ...turn(14, [branch, prompt]),
+    ...turn(16, [{ source: "branch", key: "APP-58" }], { branch: "feature/APP-58" }),
+  ]);
+  assert.deepEqual(data.intervals.slice(0, 8).map((item) => [item.issue, item.confidence]), [
+    ["APP-54", "high"], ["APP-54", "medium"], ["APP-53", "high"], ["APP-55", "high"], ["APP-55", "medium"],
+    [undefined, "conflict"], ["APP-53", "high"], ["APP-54", "high"],
+  ]);
+  assert.equal(data.intervals[8]?.candidates.some((item) => item.source === "session"), false);
+  assert.equal(data.intervals[8]?.issue, "APP-58");
+  assert.ok(data.intervals[1]?.candidates.some((item) => item.key === "APP-54" && item.source === "session"));
+  assert.equal(data.elapsedMs, 9 * minute);
+});
+
+test("legacy replay previews and applies only selected historical sessions without changing corrections or approvals", () => {
+  const temp = temporary();
+  const location = paths(temp.directory);
+  const time = { start, end: start + hour };
+  const branch: Candidate = { source: "branch", key: "APP-53" };
+  const prompt: Candidate = { source: "prompt", key: "APP-54" };
+  const workspace = { repository: "/workspace/example-project/.git", worktree: "/workspace/example-project", branch: "feature/APP-53" };
+  let store = new Store(location.database);
+  try {
+    for (const [session, offset] of [["target-chat", 0], ["other-chat", 10]] as const) {
+      store.ingest(event("turn.started", offset * minute, { ...workspace, session, candidates: [branch, prompt] }));
+      store.ingest(event("turn.completed", (offset + 1) * minute, { ...workspace, session, candidates: [branch] }));
+      store.ingest(event("turn.started", (offset + 2) * minute, { ...workspace, session, candidates: [branch] }));
+      store.ingest(event("turn.completed", (offset + 4) * minute, { ...workspace, session, candidates: [branch] }));
+    }
+    const manuallyAssigned = event("turn.started", 5 * minute, { ...workspace, session: "target-chat", candidates: [branch] });
+    store.ingest(manuallyAssigned);
+    store.ingest(event("turn.completed", 6 * minute, { ...workspace, session: "target-chat", candidates: [branch] }));
+    store.correct(`${manuallyAssigned.id}:ai`, [{ issue: "APP-99", project: "APP" }]);
+    store.close();
+    const old = new DatabaseSync(location.database);
+    old.exec("DROP TABLE attribution_replay; PRAGMA user_version=5");
+    old.close();
+    store = new Store(location.database);
+    const service = new Service(store, location);
+    const before = service.handle({ action: "report", data: time }) as ReturnType<typeof report>;
+    assert.deepEqual(before.intervals.map((item) => item.issue), [undefined, "APP-53", "APP-99", undefined, "APP-53"]);
+    const approved = service.handle({ action: "approve", data: time });
+    const args = { range: time, agent: "claude", session: "target-chat" };
+    const preview = service.handle({ action: "replay.preview", data: args }) as import("../src/daemon/service.js").ReplayResult;
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.eligible, 3);
+    assert.equal(preview.changes.length, 2);
+    assert.equal(preview.after.rows.find((row) => row.issue === "APP-54")?.total, 3 * minute);
+    assert.equal(store.attributionState().replayed.size, 0);
+    assert.deepEqual(service.handle({ action: "report", data: time }), before);
+    const applied = service.handle({ action: "replay.apply", data: args }) as import("../src/daemon/service.js").ReplayResult;
+    assert.equal(applied.applied, 3);
+    const after = service.handle({ action: "report", data: time }) as ReturnType<typeof report>;
+    assert.deepEqual(after.intervals.map((item) => item.issue), ["APP-54", "APP-54", "APP-99", undefined, "APP-53"]);
+    assert.deepEqual(store.corrections().get(`${manuallyAssigned.id}:ai`), [{ issue: "APP-99", project: "APP" }]);
+    assert.equal(after.elapsedMs, before.elapsedMs);
+    assert.deepEqual((service.handle({ action: "approved", data: time }) as { id: number; report: unknown }).report, JSON.parse(JSON.stringify((approved as { report: unknown }).report)));
+    assert.equal((service.handle({ action: "replay.apply", data: args }) as import("../src/daemon/service.js").ReplayResult).applied, 0);
+    store.ingest(event("turn.started", 20 * minute, { ...workspace, session: "fresh-chat", candidates: [branch, prompt] }));
+    store.ingest(event("turn.completed", 21 * minute, { ...workspace, session: "fresh-chat", candidates: [branch] }));
+    assert.equal((service.handle({ action: "report", data: time }) as ReturnType<typeof report>).intervals.at(-1)?.issue, "APP-54");
+  } finally { store.close(); temp.cleanup(); }
+});
+
+test("switching from a stale branch to the inherited issue during a turn confirms the same work", () => {
+  const workspace = { repository: "/workspace/example-project/.git", worktree: "/workspace/example-project", branch: "feature/APP-53" };
+  const branch: Candidate = { key: "APP-53", source: "branch" };
+  const prompt: Candidate = { key: "APP-54", source: "prompt" };
+  const newBranch = { ...workspace, branch: "feature/APP-54", candidates: [{ key: "APP-54", source: "branch" as const }] };
+  const data = report([
+    event("turn.started", 0, { ...workspace, candidates: [branch, prompt] }), event("turn.completed", minute, { ...workspace, candidates: [branch] }),
+    event("session.ended", minute + 100, { ...workspace, candidates: [branch] }), event("session.started", minute + 200, { ...workspace, startReason: "resume", candidates: [branch] }),
+    event("turn.started", 2 * minute, { ...workspace, candidates: [branch] }), event("tool.completed", 3 * minute, newBranch), event("turn.completed", 4 * minute, newBranch),
+  ]);
+  assert.deepEqual(data.intervals.map((item) => item.issue), ["APP-54", "APP-54"]);
+  assert.equal(data.totalMs, 3 * minute);
+  assert.equal(data.intervals[1]?.confidence, "medium");
 });
 
 test("project mapping preserves project-only activity", () => {

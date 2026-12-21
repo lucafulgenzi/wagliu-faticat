@@ -124,3 +124,14 @@ La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la m
 - Eseguibile Linux x64 creato con Node.js 26 ufficiale e verificato con i test di recupero, hook, SQLite e MCP. La patch mantiene i comandi e il modello di contabilizzazione esistenti.
 - Resta da verificare il rilevamento desktop su sessioni KDE/Wayland con provider di finestra e inattività effettivamente disponibili e la validazione macOS nativa.
 - Benchmark dell'hook su Linux (30 chiamate, contesto Git): mediana 58,3 ms, p95 66,3 ms, recupero del worker in 1.013 ms. Misura sperimentale; l'esecuzione di una singola prova non stabilisce un andamento prestazionale. Verificato anche il pacchetto npm in un prefisso isolato.
+
+## Patch 0.4.2 — Attribuzione delle chat e replay storico
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R15 | Attribuzione esplicita | Riprodotto un caso reale di Claude Desktop in cui il branch conservava una issue precedente e il prompt indicava una nuova issue. Il prompt univoco prevale sulle evidenze Git. Le continuazioni senza riferimenti espliciti ereditano l'ultimo riferimento della stessa chat a contesto invariato, con confidenza media. I riferimenti multipli e i cambi di contesto interrompono l'inferenza. |
+| R16 | Replay e integrità storica | Lo schema 6 conserva la proiezione precedente degli eventi storici fino alla rielaborazione esplicita. Il comando `replay` mostra la variazione di attribuzioni e totali e applica il nuovo criterio mediante marcatori transazionali idempotenti. Le correzioni manuali e gli snapshot approvati sono preservati. La modalità anteprima non applica marcatori né rielabora la coda offline. |
+
+- 54 test core e CLI superati, inclusi i 3.000 scenari generativi preesistenti. Due test aggiuntivi dei client nativi superati su Node.js 24.24.0 e 26.15.0. Coverage linee 86,85%, diramazioni 75,04%, funzioni 88,56%. TypeScript, ESLint e audit npm superati.
+- Verificati la migrazione da schema 5, l'indipendenza tra chat simultanee, la precedenza delle correzioni, l'immutabilità delle approvazioni e l'idempotenza del replay su sessioni selezionate. Il nuovo criterio è immediato per gli eventi futuri. La rielaborazione storica usa solo gli eventi minimizzati già acquisiti, senza accedere ai prompt integrali o ai transcript dei client.
+- Riprodotta e verificata anche la riapertura di una chat esistente e la transizione dal branch precedente al branch che conferma la issue ereditata. La prova in archivio isolato ha confermato il recupero del residuo prima di aggiornare il servizio locale. Pacchetto npm ed eseguibile Linux standalone verificati.

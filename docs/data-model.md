@@ -128,14 +128,15 @@ Il motore deterministico produce candidati con evidenze esplicite e confidenza q
 |---|---|
 | Selezione esplicita | Certa |
 | URL Jira specifico | Alta |
-| Riferimento nel prompt corrente | Alta, valutando possibili riferimenti multipli |
+| Riferimento nel prompt corrente | Alta, con precedenza su branch e commit se la chiave è unica |
+| Riferimento ereditato dalla stessa chat | Media, se il contesto Git/cartella coincide |
 | Branch Git | Alta, soggetta a conflitto con altre fonti |
 | Commit | Medio-alta, da correlare nel tempo |
 | Issue precedente della sessione | Media, con possibile cambio di contesto |
 | Finestra attiva | Media, compatibile con sola consultazione |
 | Mappatura repository | Progetto, eventuale suggerimento di issue |
 
-Un conflitto tra branch e prompt viene presentato durante la revisione. Più chiavi presenti nello stesso prompt non implicano automaticamente più intervalli indipendenti. Si cerca di distinguere gli intervalli tramite evidenze specifiche, altrimenti l'utente può suddividerli. Gli intervalli di sessioni indipendenti mantengono invece la loro sovrapposizione legittima.
+Le chiavi univoche nel prompt prevalgono sul contesto Git. Più chiavi presenti nello stesso prompt richiedono revisione. Si cerca di distinguere gli intervalli tramite evidenze specifiche, altrimenti l'utente può suddividerli. Gli intervalli di sessioni indipendenti mantengono la loro sovrapposizione legittima.
 
 ## Conservazione e cancellazione
 
@@ -146,3 +147,5 @@ Se l'utente sceglie una scadenza finita, la cancellazione deve rispettare le rel
 Dalla versione 0.2.0 un’associazione esplicita di sessione si applica ai turni passati e futuri fino alla sua rimozione. Le correzioni esplicite del singolo intervallo mantengono priorità. Le revisioni già approvate sono snapshot immutabili. La migrazione dalla versione 3 alla versione 4 conserva lo storico.
 
 Lo schema 5 registra `runtime_metadata`, che contiene l’identità dell’ultimo boot osservato e il watermark di una cancellazione esplicita, senza modificare le revisioni approvate. L’evento `system.rebooted` separa l’esecuzione locale precedente dal boot seguente e permette di mantenere le stime conservative anche dopo il replay di eventi tardivi.
+
+Lo schema 6 registra il limite temporale dell'attribuzione precedente e gli identificativi degli intervalli rielaborati in `attribution_replay`. La migrazione conserva tutte le evidenze e le revisioni approvate. Il nuovo criterio viene usato sulle attività successive al limite e sugli intervalli storici rielaborati esplicitamente.

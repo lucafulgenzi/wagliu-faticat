@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.4.1
+# Guida operativa — wagliu-faticat 0.4.2
 
 ## Installazione locale
 
@@ -10,7 +10,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.4.1.tgz
+npm install -g ./wagliu-faticat-0.4.2.tgz
 wagliu-faticat --help
 ```
 
@@ -106,6 +106,20 @@ wagliu-faticat projects remove /workspace/gestionale --path packages/api
 ```
 
 Un riferimento a una issue può provenire da prompt, branch, commit recente o finestra. Solo i riferimenti necessari vengono conservati. I conflitti e le attività associate solamente a un progetto possono essere corretti durante la revisione.
+
+Un singolo riferimento esplicito nel prompt ha priorità sul branch e sui commit. I turni successivi della stessa chat senza nuovi riferimenti possono ereditare tale issue con confidenza media quando repository, cartella e branch coincidono. Una nuova chat, un cambio di contesto incompatibile o più issue esplicite interrompono l'inferenza precedente. La riapertura della stessa chat mantiene il riferimento quando il contesto coincide; il passaggio a un branch che conferma tale issue non introduce un conflitto. Le assegnazioni manuali di sessione e intervallo mantengono la priorità.
+
+## Rielaborazione dello storico degli hook
+
+La versione 0.4.2 consente di ricalcolare l'attribuzione degli eventi normalizzati già salvati. L'anteprima è predefinita e mostra le associazioni e i totali prima e dopo la rielaborazione. `--apply` rende persistente la nuova attribuzione delle attività selezionate. Per limitare la rielaborazione a una chat, recuperare il suo identificativo con `sessions`.
+
+```bash
+wagliu-faticat replay --dry-run --period today --agent claude
+wagliu-faticat replay --apply --period today --agent claude
+wagliu-faticat replay --dry-run --date 2026-12-20 --agent claude --session SESSION_ID --json
+```
+
+Il replay opera sul registro persistente degli hook e conserva eventi originali, durate, correzioni manuali e revisioni approvate. Gli eventi mai acquisiti e i prompt integrali non sono disponibili per la rielaborazione. Le attività nuove utilizzano subito il criterio aggiornato; quelle esistenti prima della migrazione conservano l'attribuzione precedente fino al replay. L'applicazione è idempotente e riguarda l'intero intervallo selezionato, anche quando supera il confine del periodo richiesto.
 
 Le regole `projects set` possono identificare anche una cartella senza Git. In quel caso si usa la cartella di lavoro esatta, normalizzata sul filesystem. Se l'agente non comunica alcuna cartella, l'attività rimane senza contesto di progetto.
 

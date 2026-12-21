@@ -18,6 +18,7 @@ import { runDaemon, startDaemon, stopDaemon, supervise, setRecoveryIntent } from
 import { APP_VERSION } from "../core/runtime.js";
 import { startup } from "./startup.js";
 import { watch } from "./watch.js";
+import type { ReplayResult } from "../daemon/service.js";
 
 const cli = fileURLToPath(import.meta.url);
 const help = `wagliu-faticat ${APP_VERSION} — local AI-aware time tracking
@@ -36,6 +37,7 @@ Usage:
   wagliu-faticat doctor [--json]
   wagliu-faticat today|week|month [--date YYYY-MM-DD] [--approved] [--by-project] [--json]
   wagliu-faticat review [--period today|week|month] [--date YYYY-MM-DD] [--all] [--json]
+  wagliu-faticat replay [--dry-run | --apply] [--period today|week|month] [--date YYYY-MM-DD] [--agent claude|codex|all] [--session SESSION_ID] [--json]
   wagliu-faticat approve [--period today|week|month] [--date YYYY-MM-DD]
   wagliu-faticat export [--period today|week|month] [--date YYYY-MM-DD] [--format csv|json] [--approved] [--by-project]
   wagliu-faticat assign <interval-id> [--issue APP-123] [--project APP] [--organization NAME]
@@ -118,7 +120,7 @@ async function main(args: string[]): Promise<void> {
     date: { type: "string" }, period: { type: "string", default: "today" }, json: { type: "boolean" }, approved: { type: "boolean" },
     format: { type: "string", default: "csv" }, issue: { type: "string" }, project: { type: "string" }, organization: { type: "string" },
     at: { type: "string" }, first: { type: "string" }, second: { type: "string" }, start: { type: "string" }, end: { type: "string" },
-    interval: { type: "string" }, count: { type: "string" }, "by-project": { type: "boolean" },
+    interval: { type: "string" }, count: { type: "string" }, "by-project": { type: "boolean" }, "dry-run": { type: "boolean" }, apply: { type: "boolean" }, session: { type: "string" },
     agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, "read-only": { type: "boolean" }, all: { type: "boolean" },
   } });
   const [command, sub, third, fourth] = positionals;
@@ -185,6 +187,20 @@ async function main(args: string[]): Promise<void> {
       if (values.json) json(diagnosis);
       else console.table(diagnosis.checks);
       if (!diagnosis.ok) process.exitCode = 1;
+      return;
+    }
+    case "replay": {
+      if (values["dry-run"] && values.apply) throw new Error("Choose --dry-run or --apply");
+      const replay = await call(location, values.apply ? "replay.apply" : "replay.preview", { range: timeRange(), agent: values.agent, session: values.session }) as ReplayResult;
+      if (values.json) json(replay);
+      else {
+        console.log(`${replay.dryRun ? "Preview" : "Applied"}: ${replay.eligible} eligible intervals, ${replay.changes.length} attribution changes, ${replay.applied} persisted`);
+        if (replay.changes.length) console.table(replay.changes.map((item) => ({
+          source: item.source, start: new Date(item.start).toLocaleString(), duration: duration(item.durationMs),
+          before: item.before.issue ?? item.before.project ?? "—", after: item.after.issue ?? item.after.project ?? "—", confidence: item.after.confidence,
+        })));
+        console.log(`Assigned: ${duration(replay.before.totalMs)} → ${duration(replay.after.totalMs)} | Unassigned: ${duration(replay.before.unassignedMs)} → ${duration(replay.after.unassignedMs)}`);
+      }
       return;
     }
     case "today": case "week": case "month": case "review": case "export": {

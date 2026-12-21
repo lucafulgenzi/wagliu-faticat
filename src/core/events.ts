@@ -2,6 +2,7 @@ import { eventTypes } from "./types.js";
 import type { ActivityEvent, Candidate, EvidenceSource } from "./types.js";
 
 const issuePattern = /\b[A-Z][A-Z0-9]{1,39}-[1-9][0-9]{0,11}\b/g;
+// Session evidence is derived during reconstruction, never accepted as a raw hook observation.
 const sources = new Set(["prompt", "branch", "commit", "window", "manual"]);
 const types = new Set<string>(eventTypes);
 

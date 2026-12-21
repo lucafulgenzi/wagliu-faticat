@@ -145,3 +145,4 @@ Consolidamento delle decisioni emerse durante il brainstorming, al 20 dicembre 2
 | DEC-031 | Supervisore e intento persistente, lock transazionali, riavvio con backoff, recupero della coda e rilevamento reboot. | Approvata |
 | DEC-032 | Property-based testing degli intervalli concorrenti e prove di crash/replay su processi reali. | Approvata |
 | DEC-033 | Rendicontazione indipendente da Jira per nome del repository Git o cartella di lavoro e vista CLI live. L'identità locale raggruppa i worktree e distingue cartelle omonime. | Approvata |
+| DEC-034 | Priorità al riferimento univoco del prompt, inferenza nei turni successivi della stessa chat a contesto invariato e replay storico con anteprima e applicazione esplicita. | Approvata |

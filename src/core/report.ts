@@ -31,20 +31,28 @@ export function assignment(input: Assignment): Assignment {
   return { issue, project: project ?? issueProject, organization };
 }
 
-function resolveInterval(interval: Interval, rules: ReadonlyMap<string, ProjectRule[]>, sessionAssignments: ReadonlyMap<string, Assignment>): ResolvedInterval {
+export type AttributionPolicy = (interval: Interval) => boolean;
+
+function resolveInterval(raw: Interval, rules: ReadonlyMap<string, ProjectRule[]>, sessionAssignments: ReadonlyMap<string, Assignment>, current: boolean): ResolvedInterval {
+  const interval = current ? raw : { ...raw, candidates: raw.candidates.filter((candidate) => candidate.source !== "session") };
   const repository = interval.repository ?? interval.worktree;
   const rule = repository === undefined ? undefined : rules.get(repository)?.find((item) => !item.pathPrefix || interval.directory === item.pathPrefix || interval.directory?.startsWith(`${item.pathPrefix}/`));
   const sessionAssignment = sessionAssignments.get(`${interval.source}:${interval.session}`);
   if (sessionAssignment) return { ...interval, ...assignment(sessionAssignment), organization: sessionAssignment.organization ?? rule?.organization, confidence: "confirmed", selected: false };
+  const prompt = [...new Set(interval.candidates.filter((candidate) => candidate.source === "prompt").map((candidate) => candidate.key))];
+  const inherited = [...new Set(interval.candidates.filter((candidate) => candidate.source === "session").map((candidate) => candidate.key))];
   const allKeys = [...new Set(interval.candidates.map((candidate) => candidate.key))];
-  const high = [...new Set(interval.candidates.filter((candidate) => ["prompt", "branch", "manual"].includes(candidate.source)).map((candidate) => candidate.key))];
-  const issue = allKeys.length === 1 && (high.length === 1 || interval.candidates.some((candidate) => candidate.source === "window")) ? allKeys[0] : undefined;
-  const candidateProjects = [...new Set(allKeys.map((key) => key.split("-")[0]))];
+  // A single explicit issue in the current prompt takes priority over stale Git evidence.
+  const preferred = current ? (prompt.length ? prompt : inherited.length ? inherited : allKeys) : allKeys;
+  const high = interval.candidates.some((candidate) => preferred.includes(candidate.key) && ["prompt", "branch", "manual"].includes(candidate.source));
+  const issue = preferred.length === 1 && (high || inherited.length || interval.candidates.some((candidate) => candidate.source === "window")) ? preferred[0] : undefined;
+  const candidateProjects = [...new Set(preferred.map((key) => key.split("-")[0]))];
   const project = issue?.split("-")[0] ?? rule?.project ?? (candidateProjects.length === 1 ? candidateProjects[0] : undefined);
-  const conflict = allKeys.length > 1 || Boolean(rule && candidateProjects.some((key) => key !== rule.project));
+  const conflict = preferred.length > 1 || Boolean(rule && candidateProjects.some((key) => key !== rule.project));
+  const inheritedOnly = current && !prompt.length && inherited.length > 0;
   return {
     ...interval, issue: conflict ? undefined : issue, project, organization: rule?.organization,
-    confidence: conflict ? "conflict" : issue && high.length ? "high" : allKeys.length ? "medium" : "unassigned", selected: false,
+    confidence: conflict ? "conflict" : issue && high && !inheritedOnly ? "high" : allKeys.length ? "medium" : "unassigned", selected: false,
   };
 }
 
@@ -77,7 +85,7 @@ function applyIntervalEdits(resolved: ResolvedInterval, edits: Correction[]): Re
   return result;
 }
 
-export function applyCorrections(intervals: Interval[], rules: ProjectRule[], corrections: Map<string, Correction[]>, sessionAssignments: ReadonlyMap<string, Assignment> = new Map()): ResolvedInterval[] {
+export function applyCorrections(intervals: Interval[], rules: ProjectRule[], corrections: Map<string, Correction[]>, sessionAssignments: ReadonlyMap<string, Assignment> = new Map(), current: AttributionPolicy = () => true): ResolvedInterval[] {
   const indexed = new Map<string, ProjectRule[]>();
   for (const rule of rules) {
     const list = indexed.get(rule.repository) ?? [];
@@ -86,7 +94,7 @@ export function applyCorrections(intervals: Interval[], rules: ProjectRule[], co
   }
   for (const list of indexed.values()) list.sort((a, b) => (b.pathPrefix?.length ?? 0) - (a.pathPrefix?.length ?? 0));
   return intervals.flatMap((interval) => {
-    const resolved = resolveInterval(interval, indexed, sessionAssignments);
+    const resolved = resolveInterval(interval, indexed, sessionAssignments, current(interval));
     const edits = corrections.get(interval.id) ?? [];
     const result = applyIntervalEdits(resolved, edits.filter((edit) => !isWholeIgnore(edit)));
     return edits.some(isWholeIgnore) ? result.map((item) => ({ ...item, excluded: true, reason: "excluded by user" })) : result;

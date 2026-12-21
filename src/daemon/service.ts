@@ -5,6 +5,7 @@ import type { Paths } from "../core/config.js";
 import { reconstruct } from "../core/intervals.js";
 import { applyCorrections, assignment, computeReport, isWholeIgnore } from "../core/report.js";
 import type { ActivityKind, Assignment, Correction, Interval, Range, ResolvedInterval, SessionAssignment } from "../core/types.js";
+import type { AttributionPolicy, Report } from "../core/report.js";
 import type { Store } from "../storage/store.js";
 import type { Request } from "./ipc.js";
 import { drain, purgeQueue, queueStatus } from "./queue.js";
@@ -50,6 +51,13 @@ function eventId(intervalId: string): string {
 }
 
 type CorrectionTarget = { raw: Interval; automatic: ResolvedInterval; effective: ResolvedInterval; edits: Correction[]; ignored: boolean; segment?: { interval: ResolvedInterval; index?: number } };
+type Attribution = Pick<ResolvedInterval, "issue" | "project" | "organization" | "confidence">;
+export type ReplayResult = {
+  dryRun: boolean; range: Range; agent: string; session?: string; eligible: number; applied: number;
+  changes: { id: string; source: Interval["source"]; sessionId: string; start: number; end: number; durationMs: number; kind: ActivityKind; selected: boolean; before: Attribution; after: Attribution }[];
+  before: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "rows">;
+  after: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "rows">;
+};
 
 export class Service {
   constructor(private readonly store: Store, private readonly location: Paths, private readonly desktopStatus: () => string = () => "unavailable") {}
@@ -80,11 +88,16 @@ export class Service {
     if (matching.length !== 1) throw new Error(matching.length ? "Ambiguous interval ID" : "Interval not found");
     return matching[0]!;
   }
+  private attributionPolicy(): AttributionPolicy {
+    const { legacyThrough, replayed } = this.store.attributionState();
+    return (interval) => legacyThrough === undefined || interval.start > legacyThrough || replayed.has(interval.id) || !["claude", "codex"].includes(interval.source);
+  }
   private correctionTarget(id: string): CorrectionTarget {
     const raw = this.rawInterval(id);
     const rules = this.store.rules();
     const assignments = this.store.sessionAssignments();
-    const automatic = applyCorrections([raw], rules, new Map(), assignments)[0]!;
+    const policy = this.attributionPolicy();
+    const automatic = applyCorrections([raw], rules, new Map(), assignments, policy)[0]!;
     const saved = this.store.corrections().get(raw.id) ?? [];
     const ignored = saved.some(isWholeIgnore);
     let edits = saved.filter((edit) => !isWholeIgnore(edit));
@@ -98,9 +111,9 @@ export class Service {
       }
     }
     const adjustment = edits[0]?.mode === "adjust" ? edits[0] : undefined;
-    const effective = adjustment ? applyCorrections([raw], rules, new Map([[raw.id, [adjustment]]]), assignments)[0]! : automatic;
+    const effective = adjustment ? applyCorrections([raw], rules, new Map([[raw.id, [adjustment]]]), assignments, policy)[0]! : automatic;
     if (id === raw.id) return { raw, automatic, effective, edits, ignored };
-    const visible = applyCorrections([raw], rules, new Map([[raw.id, saved]]), assignments).find((item) => item.id === id);
+    const visible = applyCorrections([raw], rules, new Map([[raw.id, saved]]), assignments, policy).find((item) => item.id === id);
     if (!visible) throw new Error("Interval segment not found; refresh the report");
     const suffix = id.slice(raw.id.length + 1);
     const index = /^\d+$/.test(suffix) ? Number(suffix) + Number(Boolean(adjustment)) : undefined;
@@ -120,7 +133,37 @@ export class Service {
   }
   private report(time: Range) {
     drain(this.location, this.store);
-    return computeReport(applyCorrections(this.activities(time), this.store.rules(), this.store.corrections(), this.store.sessionAssignments()), time, loadConfig(this.location).policy);
+    return computeReport(applyCorrections(this.activities(time), this.store.rules(), this.store.corrections(), this.store.sessionAssignments(), this.attributionPolicy()), time, loadConfig(this.location).policy);
+  }
+
+  private replay(input: unknown, apply: boolean): ReplayResult {
+    const data = object(input);
+    const time = range(data.range);
+    const agent = data.agent ?? "all";
+    if (agent !== "all" && agent !== "claude" && agent !== "codex") throw new Error("Choose claude, codex or all");
+    const session = data.session === undefined ? undefined : string(data.session);
+    if (apply) drain(this.location, this.store);
+    const intervals = this.activities(time).filter((item) => (item.source === "claude" || item.source === "codex") && (agent === "all" || item.source === agent) && (!session || item.session === session));
+    const rules = this.store.rules();
+    const corrections = this.store.corrections();
+    const assignments = this.store.sessionAssignments();
+    const counting = loadConfig(this.location).policy;
+    const current = this.attributionPolicy();
+    const project = (policy: AttributionPolicy): Report => computeReport(applyCorrections(intervals, rules, corrections, assignments, policy), time, counting);
+    const before = project(current);
+    const visible = new Set(before.intervals.map((item) => item.id.split("/")[0]!));
+    const eligible = new Set(intervals.filter((item) => visible.has(item.id) && !current(item)).map((item) => item.id));
+    const after = project((item) => current(item) || eligible.has(item.id));
+    const previous = new Map(before.intervals.map((item) => [item.id, item]));
+    const fields = (item: ResolvedInterval) => ({ issue: item.issue, project: item.project, organization: item.organization, confidence: item.confidence });
+    const changes = after.intervals.flatMap((item) => {
+      const old = previous.get(item.id);
+      if (!old || JSON.stringify(fields(old)) === JSON.stringify(fields(item))) return [];
+      return [{ id: item.id, source: item.source, sessionId: item.session, start: item.start, end: item.end, durationMs: item.end - item.start, kind: item.kind, selected: item.selected, before: fields(old), after: fields(item) }];
+    });
+    const summary = (report: Report) => ({ totalMs: report.totalMs, unassignedMs: report.unassignedMs, elapsedMs: report.elapsedMs, rows: report.rows });
+    const applied = apply ? this.store.markAttributionReplayed([...eligible]) : 0;
+    return { dryRun: !apply, range: time, agent, session, eligible: eligible.size, applied, changes, before: summary(before), after: summary(after) };
   }
 
   handle(message: Request): unknown {
@@ -155,6 +198,8 @@ export class Service {
         return { source, sessionId, assignment: value };
       }
       case "report": return this.report(range(message.data));
+      case "replay.preview": return this.replay(message.data, false);
+      case "replay.apply": return this.replay(message.data, true);
       case "approved": return this.store.approval(range(message.data)) ?? null;
       case "approve": {
         const time = range(message.data);

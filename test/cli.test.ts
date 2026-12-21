@@ -8,8 +8,45 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { APP_VERSION } from "../src/core/runtime.js";
+import { Store } from "../src/storage/store.js";
+import { period } from "../src/core/report.js";
+import type { ActivityEvent } from "../src/core/types.js";
 
 const cli = fileURLToPath(new URL("../src/cli/main.js", import.meta.url));
+
+test("replay defaults to dry-run and explicitly applies historical attribution without starting the daemon", () => {
+  const home = mkdtempSync(join(tmpdir(), "wagliu-replay-"));
+  const env = { ...process.env, WAGLIU_HOME: home };
+  const cliRun = (args: string[]) => execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", env, timeout: 15000 });
+  const start = period("today", "2026-12-20").start + 3600000;
+  try {
+    const database = join(home, "data.sqlite");
+    const store = new Store(database);
+    const branch = { key: "APP-53", source: "branch" as const };
+    const prompt = { key: "APP-54", source: "prompt" as const };
+    const fixture: ActivityEvent[] = [
+      { id: "legacy-start", version: 1, source: "claude", type: "turn.started", at: start, session: "legacy-claude", candidates: [branch, prompt] },
+      { id: "legacy-end", version: 1, source: "claude", type: "turn.completed", at: start + 60000, session: "legacy-claude", candidates: [branch] },
+    ];
+    fixture.forEach((item) => store.ingest(item));
+    store.close();
+    const legacy = new DatabaseSync(database);
+    legacy.exec("DROP TABLE attribution_replay; PRAGMA user_version=5");
+    legacy.close();
+    const args = ["--date", "2026-12-20", "--agent", "claude", "--session", "legacy-claude", "--json"];
+    const preview = JSON.parse(cliRun(["replay", ...args]));
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.changes[0].after.issue, "APP-54");
+    assert.equal(preview.applied, 0);
+    assert.equal(JSON.parse(cliRun(["today", "--date", "2026-12-20", "--json"])).totalMs, 0);
+    assert.equal(JSON.parse(cliRun(["status"])).running, false);
+    const actual = JSON.parse(cliRun(["replay", "--apply", ...args]));
+    assert.equal(actual.applied, 1);
+    assert.equal(JSON.parse(cliRun(["today", "--date", "2026-12-20", "--json"])).rows[0].issue, "APP-54");
+    assert.equal(JSON.parse(cliRun(["replay", "--apply", ...args])).applied, 0);
+    assert.equal(JSON.parse(cliRun(["status"])).running, false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test("isolated CLI uses queue, daemon, review, approval, exports and durable storage", async () => {
   const home = mkdtempSync(join(tmpdir(), "wagliu-cli-"));
