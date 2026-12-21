@@ -167,3 +167,9 @@ La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la m
 - 57 test core/CLI e due test nativi (59 complessivi) superati su Node.js 24.24.0 e 26.15.0. Coverage su Node.js 26: linee 87,40%, diramazioni 76,29%, funzioni 89,24%. TypeScript, ESLint e audit npm superati.
 - Verificati il pacchetto installabile e il binario standalone Linux tramite gli smoke test di CLI, recupero, hook, SQLite e MCP. I test utilizzano archivi isolati. Per le installazioni aggiornate con daemon già in esecuzione è documentato il riavvio del processo per allinearlo alla versione della CLI.
 - Il comportamento delle esclusioni desktop è verificato tramite letture simulate. Le prove con provider grafici effettivi restano da svolgere sui sistemi target.
+
+### Verifica della pubblicazione automatica
+
+- Il tag `v0.4.4` ha attivato il [workflow di release](https://github.com/lucafulgenzi/wagliu-faticat/actions/runs/50795376358/attempts/2). Il primo tentativo si è fermato per l'indisponibilità di un runner macOS ARM64. Il retry del job fallito ha completato la matrice Linux/macOS, l'audit, il benchmark e la pubblicazione attraverso Trusted Publishing OIDC, senza autenticazione interattiva npm.
+- Verificato che la versione `latest` sul registry sia `0.4.4`. Il tarball scaricato da npm corrisponde all'impronta SHA-512 del registry e supera lo smoke test CLI/MCP in un archivio temporaneo.
+- `npm audit signatures` ha verificato le firme di 96 pacchetti e le attestazioni di 18 pacchetti. L'attestazione SLSA della 0.4.4 identifica `publish.yml`, il tag `v0.4.4`, il commit della release, il run GitHub e l'impronta del pacchetto pubblicato.
