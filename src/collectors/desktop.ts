@@ -166,7 +166,8 @@ export class DesktopCollector {
     if (this.closed) { this.idleWatcher.close(); return; }
     this.status = `${reading.provider}; idle ${reading.idleSeconds === undefined ? "unavailable" : "available"}; window ${reading.app ? "available" : "unavailable"}`;
     const workspace = matchWorkspace(reading.title, workspaces);
-    if (reading.idleSeconds === undefined || reading.idleSeconds >= config.idleSeconds || isExcluded(config, workspace?.worktree, reading.app) || config.excludedPaths.some((path) => reading.title?.includes(path))) {
+    if (reading.idleSeconds === undefined || reading.idleSeconds >= config.idleSeconds || isExcluded(config, workspace?.worktree, reading.app)
+      || isExcluded(config, workspace?.repository) || config.excludedPaths.some((path) => reading.title?.includes(path))) {
       if (this.lastKind !== "human.idle") this.emit("human.idle", now, emit);
       return;
     }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, openSync, closeSync, fsyncSync, unlinkSync, lstatSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, openSync, closeSync, fsyncSync, unlinkSync, lstatSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
 import type { CountingPolicy } from "./types.js";
@@ -96,10 +96,34 @@ export function saveConfig(location: Paths, config: Config): void {
   atomicJson(location.config, validateConfig(config));
 }
 
+export function editConfig(config: Config, key: string, value: string): Config {
+  if (["paused", "monitorHuman", "activityWatch"].includes(key)) {
+    if (!["true", "false"].includes(value)) throw new Error("Use true or false");
+    return { ...config, [key]: value === "true" };
+  }
+  if (["idleSeconds", "sampleSeconds", "retentionDays"].includes(key)) return { ...config, [key]: key === "retentionDays" && value === "unlimited" ? null : Number(value) };
+  if (["excludedPaths", "excludedApps"].includes(key)) return { ...config, [key]: JSON.parse(value) };
+  if (/^policy\.(human|ai|waiting|subagent)$/.test(key)) {
+    if (!["true", "false"].includes(value)) throw new Error("Use true or false");
+    return { ...config, policy: { ...config.policy, [key.split(".")[1]!]: value === "true" } };
+  }
+  throw new Error(`Unknown configuration key: ${key}`);
+}
+
+function canonicalPath(path: string): string {
+  try { return realpathSync.native(path); }
+  catch { return resolve(path); }
+}
+
+function containsPath(root: string, target: string): boolean {
+  const remaining = relative(root, target);
+  return remaining === "" || (!isAbsolute(remaining) && remaining !== ".." && !remaining.startsWith(`..${sep}`));
+}
+
 export function isExcluded(config: Config, repository?: string, app?: string): boolean {
-  return config.paused || Boolean(repository && config.excludedPaths.some((path) => {
-    const remaining = relative(resolve(path), resolve(repository));
-    return remaining === "" || (!isAbsolute(remaining) && remaining !== ".." && !remaining.startsWith(`..${sep}`));
-  }))
-    || Boolean(app && config.excludedApps.some((name) => name.toLowerCase() === app.toLowerCase()));
+  if (config.paused || (app && config.excludedApps.some((name) => name.toLowerCase() === app.toLowerCase()))) return true;
+  if (!repository || !config.excludedPaths.length) return false;
+  const target = resolve(repository);
+  const canonicalTarget = canonicalPath(repository);
+  return config.excludedPaths.some((path) => containsPath(resolve(path), target) || containsPath(canonicalPath(path), canonicalTarget));
 }

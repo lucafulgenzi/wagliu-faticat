@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.4.3
+# Guida operativa — wagliu-faticat 0.4.4
 
 ## Installazione locale
 
@@ -17,11 +17,13 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.4.3.tgz
+npm install -g ./wagliu-faticat-0.4.4.tgz
 wagliu-faticat --help
 ```
 
 In alternativa si può invocare direttamente `node dist/src/cli/main.js`.
+
+Dopo l'aggiornamento, se il daemon era in esecuzione, riavviarlo con il gestore di avvio configurato oppure tramite `wagliu-faticat daemon stop` seguito da `wagliu-faticat daemon start`. In questo modo CLI e daemon usano la stessa versione.
 
 ## Configurazione degli agenti e daemon
 
@@ -147,6 +149,8 @@ wagliu-faticat config set excludedPaths '["/workspace/private-project"]'
 ```
 
 I valori iniziali contano tempo umano, AI e subagenti indipendenti, mantenendo il tempo di attesa come metrica separata. L'inattività predefinita è di 300 secondi, il campionamento desktop avviene ogni 15 secondi e le durate umane risultano stimate.
+
+Le modifiche delle singole preferenze vengono serializzate dal writer locale, preservando gli aggiornamenti concorrenti a chiavi diverse. Le esclusioni dei percorsi coprono anche i collegamenti simbolici risolvibili sul filesystem. Per i workspace Git identificati dal monitor desktop viene applicata l'esclusione anche al repository comune dei worktree.
 
 I dati locali si trovano in `$XDG_STATE_HOME/wagliu-faticat` (equivalente predefinito `~/.local/state/wagliu-faticat`) su Linux e in `~/Library/Application Support/wagliu-faticat` su macOS. Per un archivio alternativo si può impostare `WAGLIU_HOME` prima di invocare la CLI. Integrazioni installate e daemon fanno riferimento al percorso configurato.
 

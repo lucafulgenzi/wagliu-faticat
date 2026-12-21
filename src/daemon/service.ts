@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolve, posix } from "node:path";
-import { loadConfig, saveConfig, validateConfig } from "../core/config.js";
+import { editConfig, loadConfig, saveConfig, validateConfig } from "../core/config.js";
 import type { Paths } from "../core/config.js";
 import { reconstruct } from "../core/intervals.js";
 import { applyCorrections, assignment, computeReport, isWholeIgnore, period } from "../core/report.js";
@@ -357,9 +357,16 @@ export class Service {
       }
       case "project.remove": { const data = object(message.data); this.store.removeRule(resolve(string(data.repository)), prefix(data.pathPrefix)); return true; }
       case "config.get": return loadConfig(this.location);
-      case "config.set": {
+      case "config.set": case "config.update": {
         const original = loadConfig(this.location);
-        const config = validateConfig(message.data);
+        let updated = message.data;
+        if (message.action === "config.update") {
+          const data = object(message.data);
+          if (typeof data.key !== "string" || typeof data.value !== "string") throw new Error("Expected configuration key and value");
+          // Read, modify and persist under the existing single-writer coordination.
+          updated = editConfig(original, data.key, data.value);
+        }
+        const config = validateConfig(updated);
         if (!original.paused && config.paused) {
           drain(this.location, this.store);
           this.store.ingest({ id: randomUUID(), version: 1, source: "desktop", type: "monitor.paused", at: Date.now(), session: "control", candidates: [] });

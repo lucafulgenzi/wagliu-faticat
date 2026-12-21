@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +83,47 @@ test("full-history replay handles an empty archive without starting monitoring",
     assert.equal(preview.after.totalMs, 0);
     assert.equal(run(["status"]).running, false);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("concurrent configuration changes preserve independent settings offline and with a daemon", async () => {
+  const home = mkdtempSync(join(tmpdir(), "wagliu-config-race-"));
+  const env = { ...process.env, WAGLIU_HOME: home };
+  const run = (args: string[]) => execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", env, timeout: 15000 });
+  const execute = promisify(execFile);
+  const concurrently = (commands: string[][]) => Promise.all(commands.map((args) => execute(process.execPath, [cli, ...args], { env, timeout: 15000 })));
+  writeFileSync(join(home, "config.json"), JSON.stringify({ monitorHuman: false }), { mode: 0o600 });
+  try {
+    await concurrently([
+      ["pause"], ["retention", "30"], ["config", "set", "policy.waiting", "true"],
+      ["config", "set", "policy.subagent", "false"], ["config", "set", "sampleSeconds", "60"],
+    ]);
+    const offline = JSON.parse(run(["config"]));
+    assert.equal(offline.paused, true);
+    assert.equal(offline.retentionDays, 30);
+    assert.equal(offline.policy.waiting, true);
+    assert.equal(offline.policy.subagent, false);
+    assert.equal(offline.sampleSeconds, 60);
+    assert.equal(offline.monitorHuman, false);
+    assert.equal(JSON.parse(run(["status"])).running, false);
+
+    run(["daemon", "start"]);
+    await concurrently([
+      ["resume"], ["retention", "unlimited"], ["config", "set", "policy.waiting", "false"],
+      ["config", "set", "policy.subagent", "true"], ["config", "set", "sampleSeconds", "10"],
+    ]);
+    const online = JSON.parse(run(["config"]));
+    assert.equal(online.paused, false);
+    assert.equal(online.retentionDays, null);
+    assert.equal(online.policy.waiting, false);
+    assert.equal(online.policy.subagent, true);
+    assert.equal(online.sampleSeconds, 10);
+    assert.equal(online.monitorHuman, false);
+    assert.equal(JSON.parse(run(["status"])).running, true);
+    assert.throws(() => run(["config", "set", "sampleSeconds", "0"]), /Invalid sampleSeconds/);
+    assert.deepEqual(JSON.parse(run(["config"])), online);
+  } finally {
+    try { run(["daemon", "stop"]); } finally { rmSync(home, { recursive: true, force: true }); }
+  }
 });
 
 test("isolated CLI uses queue, daemon, review, approval, exports and durable storage", async () => {

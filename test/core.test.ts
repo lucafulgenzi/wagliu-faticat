@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -286,6 +286,34 @@ test("path exclusions cover the root and complete directory boundaries", () => {
   assert.equal(isExcluded(config, "/workspace/private/../public"), false);
 });
 
+test("Git context and path exclusions recognize symbolic directory aliases", () => {
+  const { directory, cleanup } = temporary();
+  try {
+    const repository = join(realpathSync(directory), "repository ");
+    mkdirSync(join(repository, "private"), { recursive: true });
+    mkdirSync(join(repository, "private-other"));
+    mkdirSync(join(repository, "..component"));
+    execFileSync("git", ["init", "--quiet", repository]);
+    const alias = join(directory, "alias");
+    symlinkSync(repository, alias, "dir");
+    const privateFolder = join(repository, "private");
+    const privateAlias = join(alias, "private");
+    const config = { ...defaults, excludedPaths: [privateFolder] };
+    assert.equal(isExcluded(config, privateAlias), true);
+    assert.equal(isExcluded({ ...defaults, excludedPaths: [privateAlias] }, privateFolder), true);
+    assert.equal(isExcluded(config, join(alias, "private-other")), false);
+    assert.equal(gitContext(privateAlias).directory, "private");
+    assert.equal(gitContext(join(alias, "..component")).directory, "..component");
+    const hook = { hook_event_name: "UserPromptSubmit", session_id: "symbolic-path", prompt: "APP-123" };
+    assert.equal(normalizeHook("codex", { ...hook, cwd: privateAlias }, config, start), undefined);
+    assert.equal(normalizeHook("claude", { ...hook, cwd: privateFolder }, { ...defaults, excludedPaths: [privateAlias] }, start), undefined);
+    const permitted = normalizeHook("codex", { ...hook, cwd: join(alias, "private-other") }, config, start);
+    assert.equal(permitted?.directory, "private-other");
+    assert.equal(permitted?.repository, join(repository, ".git"));
+    assert.equal(permitted?.worktree, repository);
+  } finally { cleanup(); }
+});
+
 test("SQLite ingestion is idempotent and persists a revision", () => {
   const temp = temporary();
   try {
@@ -533,6 +561,13 @@ test("desktop collector derives issue and repository without persisting the titl
   assert.ok(!JSON.stringify(samples).includes("PRIVATE-TITLE"));
   await collector.sample({ ...defaults, excludedApps: ["Editor"] }, (item) => samples.push(item), known);
   assert.equal(samples[1]?.type, "human.idle");
+  const linked = [{ repository: "/workspace/private-project/.git", worktree: "/worktrees/project" }];
+  await collector.sample(defaults, (item) => samples.push(item), linked);
+  assert.equal(samples[2]?.repository, linked[0]?.repository);
+  await collector.sample({ ...defaults, excludedPaths: ["/workspace/private-project"] }, (item) => samples.push(item), linked);
+  assert.equal(samples[3]?.type, "human.idle");
+  assert.deepEqual(samples[3]?.candidates, []);
+  assert.equal(samples[3]?.repository, undefined);
   collector.close();
 });
 

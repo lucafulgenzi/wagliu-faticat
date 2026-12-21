@@ -156,3 +156,14 @@ La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la m
 
 - Validazione dei workflow con actionlint 1.7.12. TypeScript, ESLint, 55 test core/CLI, gate di coverage (linee 86,82%, diramazioni 74,98%, funzioni 88,60%) e audit npm superati su Node.js 26.15.0. Superati anche i due test nativi e gli smoke test del pacchetto npm e del binario Linux.
 - La verifica effettiva del Trusted Publishing richiede una nuova versione npm, dopo la registrazione iniziale del pacchetto e del relativo publisher OIDC.
+
+## Patch 0.4.4 — Concorrenza delle preferenze e privacy dei percorsi
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R22 | Aggiornamenti concorrenti | Nella versione pubblicata 0.4.3, una prova con cinque comandi CLI simultanei ha perso le modifiche a pausa e frequenza di campionamento. La modifica di una singola chiave ora avviene nel writer sotto la stessa coordinazione delle altre operazioni. Verificati aggiornamenti indipendenti, anche delle chiavi policy, con daemon fermo e attivo. Un valore non valido lascia intatte le preferenze. |
+| R23 | Esclusioni e contesto Git | Riprodotto l'aggiramento di un'esclusione tramite un alias simbolico verso una sottocartella Git. Il confronto considera sia la forma lessicale sia il percorso fisico disponibile. Il contesto Git conserva gli spazi negli assoluti, risolve la directory effettiva e distingue i nomi che iniziano con `..` dalla risalita di directory. Il monitor desktop applica le esclusioni anche al repository comune dei worktree. |
+
+- 57 test core/CLI e due test nativi (59 complessivi) superati su Node.js 24.24.0 e 26.15.0. Coverage su Node.js 26: linee 87,40%, diramazioni 76,29%, funzioni 89,24%. TypeScript, ESLint e audit npm superati.
+- Verificati il pacchetto installabile e il binario standalone Linux tramite gli smoke test di CLI, recupero, hook, SQLite e MCP. I test utilizzano archivi isolati. Per le installazioni aggiornate con daemon già in esecuzione è documentato il riavvio del processo per allinearlo alla versione della CLI.
+- Il comportamento delle esclusioni desktop è verificato tramite letture simulate. Le prove con provider grafici effettivi restano da svolgere sui sistemi target.

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import { candidatesFrom } from "../core/events.js";
 import type { Candidate } from "../core/types.js";
 
@@ -16,14 +16,15 @@ function folderContext(cwd: string): GitContext {
 export function gitContext(cwd: unknown, includeCommit = false, now = Date.now()): GitContext {
   if (typeof cwd !== "string" || !cwd || cwd.includes("\0")) return { candidates: [] };
   try {
-    const result = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { encoding: "utf8", timeout: 350, maxBuffer: 32768, stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
+    const result = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { encoding: "utf8", timeout: 350, maxBuffer: 32768, stdio: ["ignore", "pipe", "ignore"] }).replace(/\n$/, "").split("\n");
     const [repository, worktree] = result;
     if (!repository || !worktree || result.length !== 2) return folderContext(cwd);
     let branch: string | undefined;
     try { branch = execFileSync("git", ["-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"], { encoding: "utf8", timeout: 350, maxBuffer: 32768, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined; }
     catch { /* detached HEAD still has repository context */ }
-    const relativeDirectory = relative(worktree, cwd);
-    const directory = relativeDirectory.startsWith("..") ? undefined : relativeDirectory || ".";
+    const relativeDirectory = relative(worktree, realpathSync.native(cwd));
+    const outside = isAbsolute(relativeDirectory) || relativeDirectory === ".." || relativeDirectory.startsWith(`..${sep}`);
+    const directory = outside ? undefined : relativeDirectory || ".";
     const candidates = candidatesFrom(branch, "branch");
     if (includeCommit) {
       try {

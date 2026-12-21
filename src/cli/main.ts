@@ -98,20 +98,6 @@ async function hook(args: string[]): Promise<void> {
 }
 
 
-function editConfig(config: Config, key: string, value: string): Config {
-  if (["paused", "monitorHuman", "activityWatch"].includes(key)) {
-    if (!["true", "false"].includes(value)) throw new Error("Use true or false");
-    return { ...config, [key]: value === "true" };
-  }
-  if (["idleSeconds", "sampleSeconds", "retentionDays"].includes(key)) return { ...config, [key]: key === "retentionDays" && value === "unlimited" ? null : Number(value) };
-  if (["excludedPaths", "excludedApps"].includes(key)) return { ...config, [key]: JSON.parse(value) };
-  if (/^policy\.(human|ai|waiting|subagent)$/.test(key)) {
-    if (!["true", "false"].includes(value)) throw new Error("Use true or false");
-    return { ...config, policy: { ...config.policy, [key.split(".")[1]!]: value === "true" } };
-  }
-  throw new Error(`Unknown configuration key: ${key}`);
-}
-
 async function main(args: string[]): Promise<void> {
   if (args[0] === "hook") { await hook(args.slice(1)); return; }
   if (!args.length || args[0] === "help" || args.includes("--help")) { console.log(help); return; }
@@ -251,16 +237,16 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "config": case "pause": case "resume": case "retention": {
-      const config = await call(location, "config.get") as Config;
-      if (command === "config" && !sub) json(config);
-      else if (command === "retention" && !sub) json({ retentionDays: config.retentionDays, unlimited: config.retentionDays === null });
-      else {
-        const updated = command === "pause" || command === "resume" ? { ...config, paused: command === "pause" }
-          : command === "retention" ? editConfig(config, "retentionDays", required(sub, "Retention"))
-          : sub === "set" ? editConfig(config, required(third, "Config key"), required(fourth, "Config value")) : undefined;
-        if (!updated) throw new Error("Use config set <key> <value>");
-        json(await call(location, "config.set", updated));
+      if (!sub && (command === "config" || command === "retention")) {
+        const config = await call(location, "config.get") as Config;
+        json(command === "config" ? config : { retentionDays: config.retentionDays, unlimited: config.retentionDays === null });
+        return;
       }
+      const update = command === "pause" || command === "resume" ? { key: "paused", value: String(command === "pause") }
+        : command === "retention" ? { key: "retentionDays", value: required(sub, "Retention") }
+        : sub === "set" ? { key: required(third, "Config key"), value: required(fourth, "Config value") } : undefined;
+      if (!update) throw new Error("Use config set <key> <value>");
+      json(await call(location, "config.update", update));
       return;
     }
     case "prune": json(await call(location, "prune")); return;
