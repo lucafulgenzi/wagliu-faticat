@@ -31,9 +31,9 @@ export function assignment(input: Assignment): Assignment {
   return { issue, project: project ?? issueProject, organization };
 }
 
-function resolveInterval(interval: Interval, rules: ProjectRule[], sessionAssignments: ReadonlyMap<string, Assignment>): ResolvedInterval {
-  const rule = rules.filter((item) => item.repository === (interval.repository ?? interval.worktree) && (!item.pathPrefix || interval.directory === item.pathPrefix || interval.directory?.startsWith(`${item.pathPrefix}/`)))
-    .sort((a, b) => (b.pathPrefix?.length ?? 0) - (a.pathPrefix?.length ?? 0))[0];
+function resolveInterval(interval: Interval, rules: ReadonlyMap<string, ProjectRule[]>, sessionAssignments: ReadonlyMap<string, Assignment>): ResolvedInterval {
+  const repository = interval.repository ?? interval.worktree;
+  const rule = repository === undefined ? undefined : rules.get(repository)?.find((item) => !item.pathPrefix || interval.directory === item.pathPrefix || interval.directory?.startsWith(`${item.pathPrefix}/`));
   const sessionAssignment = sessionAssignments.get(`${interval.source}:${interval.session}`);
   if (sessionAssignment) return { ...interval, ...assignment(sessionAssignment), organization: sessionAssignment.organization ?? rule?.organization, confidence: "confirmed", selected: false };
   const allKeys = [...new Set(interval.candidates.map((candidate) => candidate.key))];
@@ -48,26 +48,48 @@ function resolveInterval(interval: Interval, rules: ProjectRule[], sessionAssign
   };
 }
 
+export function isWholeIgnore(edit: Correction): boolean {
+  return edit.mode === "ignore" && edit.start === undefined && edit.end === undefined;
+}
+
+function applyIntervalEdits(resolved: ResolvedInterval, edits: Correction[]): ResolvedInterval[] {
+  if (!edits.length) return [resolved];
+  const adjustment = edits[0]?.mode === "adjust" ? edits[0] : undefined;
+  const base: ResolvedInterval = adjustment ? { ...resolved, ...assignment(adjustment), start: adjustment.start ?? resolved.start, end: adjustment.end ?? resolved.end, quality: "manual", confidence: "confirmed", reason: "manually adjusted" } : resolved;
+  const segments = adjustment ? edits.slice(1) : edits;
+  if (!segments.length) return [base];
+  const { id, start: originalStart, end: originalEnd } = base;
+  // Clip saved splits against reconstructed evidence, which may have shortened after replay.
+  const result: ResolvedInterval[] = [];
+  let cursor = originalStart;
+  for (const [index, edit] of segments.entries()) {
+    const start = Math.max(cursor, edit.start ?? originalStart);
+    const end = Math.min(originalEnd, edit.end ?? originalEnd);
+    if (end <= start) continue;
+    if (start > cursor) result.push({ ...base, id: `${id}/gap-${index}`, start: cursor, end: start });
+    const entire = segments.length === 1 && edit.start === undefined && edit.end === undefined;
+    const piece = { ...base, id: entire ? id : `${id}/${index}`, start, end };
+    const assigned = edit.mode !== "ignore" || edit.issue || edit.project || edit.organization ? { ...piece, ...assignment(edit), confidence: "confirmed" as const } : piece;
+    result.push(edit.mode === "ignore" ? { ...assigned, excluded: true, reason: "excluded by user" } : assigned);
+    cursor = end;
+  }
+  if (cursor < originalEnd) result.push({ ...base, id: `${id}/gap-end`, start: cursor });
+  return result;
+}
+
 export function applyCorrections(intervals: Interval[], rules: ProjectRule[], corrections: Map<string, Correction[]>, sessionAssignments: ReadonlyMap<string, Assignment> = new Map()): ResolvedInterval[] {
+  const indexed = new Map<string, ProjectRule[]>();
+  for (const rule of rules) {
+    const list = indexed.get(rule.repository) ?? [];
+    list.push(rule);
+    indexed.set(rule.repository, list);
+  }
+  for (const list of indexed.values()) list.sort((a, b) => (b.pathPrefix?.length ?? 0) - (a.pathPrefix?.length ?? 0));
   return intervals.flatMap((interval) => {
-    const resolved = resolveInterval(interval, rules, sessionAssignments);
-    const edits = corrections.get(interval.id);
-    if (!edits?.length) return [resolved];
-    const single = edits.length === 1 ? edits[0] : undefined;
-    if (single?.mode === "ignore") return [{ ...resolved, excluded: true, reason: "excluded by user" }];
-    if (single?.mode === "adjust") return [{ ...resolved, ...assignment(single), start: single.start ?? interval.start, end: single.end ?? interval.end, quality: "manual", confidence: "confirmed", reason: "manually adjusted" }];
-    // A single assignment without bounds follows the interval if its end is later reconstructed.
-    const result: ResolvedInterval[] = [];
-    let cursor = interval.start;
-    for (const [index, edit] of edits.entries()) {
-      const start = Math.max(interval.start, edit.start ?? interval.start);
-      const end = Math.min(interval.end, edit.end ?? interval.end);
-      if (start > cursor) result.push({ ...resolved, id: `${interval.id}/gap-${index}`, start: cursor, end: start });
-      if (end > start) result.push({ ...resolved, ...assignment(edit), id: edits.length === 1 ? interval.id : `${interval.id}/${index}`, start, end, confidence: "confirmed" });
-      cursor = Math.max(cursor, end);
-    }
-    if (cursor < interval.end) result.push({ ...resolved, id: `${interval.id}/gap-end`, start: cursor });
-    return result;
+    const resolved = resolveInterval(interval, indexed, sessionAssignments);
+    const edits = corrections.get(interval.id) ?? [];
+    const result = applyIntervalEdits(resolved, edits.filter((edit) => !isWholeIgnore(edit)));
+    return edits.some(isWholeIgnore) ? result.map((item) => ({ ...item, excluded: true, reason: "excluded by user" })) : result;
   });
 }
 

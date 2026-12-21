@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.4.0
+# Guida operativa — wagliu-faticat 0.4.1
 
 ## Installazione locale
 
@@ -10,7 +10,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.4.0.tgz
+npm install -g ./wagliu-faticat-0.4.1.tgz
 wagliu-faticat --help
 ```
 
@@ -81,6 +81,8 @@ wagliu-faticat restore INTERVAL_ID
 wagliu-faticat add --start 2026-12-20T14:00:00+01:00 --end 2026-12-20T15:00:00+01:00 --issue APP-789
 ```
 
+`ignore` esclude l'intervallo dal conteggio preservando le associazioni e gli orari già corretti. `restore` su un intervallo escluso lo reinserisce con le correzioni precedenti; su un intervallo incluso annulla la correzione manuale. Dopo una suddivisione, usare l'identificativo del singolo segmento mostrato dalla revisione per correggerlo senza alterare gli altri. Consultare nuovamente la revisione dopo aver modificato i segmenti.
+
 Per approvare una revisione immutabile e ottenere un file utilizzabile per la rendicontazione manuale su Jira:
 
 ```bash
@@ -135,7 +137,7 @@ wagliu-faticat prune
 wagliu-faticat backup ./wagliu-backup.sqlite
 ```
 
-La scadenza opzionale riguarda gli eventi elementari, con conservazione degli eventi ancora necessari a ricostruire sessioni a cavallo del limite. Le revisioni approvate e le correzioni manuali vengono mantenute. Con la conservazione illimitata non vengono eseguite cancellazioni automatiche. Il backup tramite SQLite genera una copia coerente del database in un nuovo file, senza sovrascrivere file esistenti. Le preferenze di configurazione sono conservate separatamente nel file `config.json`.
+La scadenza opzionale riguarda gli eventi elementari, con conservazione degli eventi ancora necessari a ricostruire sessioni a cavallo del limite. Le revisioni approvate e le correzioni manuali vengono mantenute. Con la conservazione illimitata non vengono eseguite cancellazioni automatiche. Il backup tramite SQLite elabora la coda disponibile, genera una copia coerente del database in un nuovo file e ne forza la scrittura su disco, senza sovrascrivere file esistenti. Le preferenze di configurazione sono conservate separatamente nel file `config.json`.
 
 `wagliu-faticat purge --all` elimina esplicitamente lo storico locale, comprese le revisioni e le regole memorizzate, e svuota gli eventi in coda. Prima di usarlo, valutare un backup. Per impedire la raccolta di nuovi eventi in seguito alla cancellazione è possibile mettere in pausa il monitoraggio.
 

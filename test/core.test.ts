@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { defaults, paths } from "../src/core/config.js";
+import { atomicJson, defaults, isExcluded, paths } from "../src/core/config.js";
 import { validateEvent } from "../src/core/events.js";
 import { reconstruct } from "../src/core/intervals.js";
 import { applyCorrections, computeReport, csv, period } from "../src/core/report.js";
@@ -183,6 +183,15 @@ test("normalization only retains sanitized prompt references", () => {
   assert.equal(normalizeHook("codex", input, { ...defaults, paused: true }), undefined);
 });
 
+test("path exclusions cover the root and complete directory boundaries", () => {
+  assert.equal(isExcluded({ ...defaults, excludedPaths: ["/"] }, "/workspace/project"), true);
+  const config = { ...defaults, excludedPaths: ["/workspace/private/"] };
+  assert.equal(isExcluded(config, "/workspace/private/src"), true);
+  assert.equal(isExcluded(config, "/workspace/private"), true);
+  assert.equal(isExcluded(config, "/workspace/private-other"), false);
+  assert.equal(isExcluded(config, "/workspace/private/../public"), false);
+});
+
 test("SQLite ingestion is idempotent and persists a revision", () => {
   const temp = temporary();
   try {
@@ -329,20 +338,92 @@ test("manual duration edits can move an interval to a different reporting period
     const corrected = service.handle({ action: "report", data: { start: start + 24 * hour, end: start + 48 * hour } }) as { totalMs: number };
     assert.equal(corrected.totalMs, hour);
     service.handle({ action: "ignore", data: { id } });
-    const ignored = service.handle({ action: "report", data: { start, end: start + hour } }) as { totalMs: number; intervals: unknown[] };
+    const ignored = service.handle({ action: "report", data: { start: start + 24 * hour, end: start + 48 * hour } }) as { totalMs: number; intervals: unknown[] };
     assert.equal(ignored.totalMs, 0);
     assert.equal(ignored.intervals.length, 1);
     service.handle({ action: "restore", data: { id } });
+    assert.equal((service.handle({ action: "report", data: { start: start + 24 * hour, end: start + 48 * hour } }) as { totalMs: number }).totalMs, hour);
+    assert.equal((service.handle({ action: "report", data: { start, end: start + hour } }) as { totalMs: number }).totalMs, 0);
+    service.handle({ action: "split", data: { id, at: start + 25 * hour + 30 * minute, first: { issue: "APP-123" }, second: { issue: "APP-456" } } });
+    const splitRange = { start: start + 24 * hour, end: start + 48 * hour };
+    const split = service.handle({ action: "report", data: splitRange }) as ReturnType<typeof report>;
+    assert.deepEqual(split.intervals.map((item) => [item.issue, item.end - item.start]), [["APP-123", 30 * minute], ["APP-456", 30 * minute]]);
+    service.handle({ action: "assign", data: { id: split.intervals[1]!.id, assignment: { issue: "APP-789" } } });
+    const reassigned = service.handle({ action: "report", data: splitRange }) as ReturnType<typeof report>;
+    assert.deepEqual(reassigned.intervals.map((item) => item.issue), ["APP-123", "APP-789"]);
+    assert.equal(reassigned.totalMs, hour);
+    service.handle({ action: "edit", data: { id, end: start + 25 * hour + 45 * minute } });
+    const shortened = service.handle({ action: "report", data: splitRange }) as ReturnType<typeof report>;
+    assert.deepEqual(shortened.intervals.map((item) => [item.issue, item.end - item.start]), [["APP-123", 30 * minute], ["APP-789", 15 * minute]]);
+    assert.equal(shortened.totalMs, 45 * minute);
+    service.handle({ action: "restore", data: { id } });
     assert.equal((service.handle({ action: "report", data: { start, end: start + hour } }) as { totalMs: number }).totalMs, hour);
     const backup = join(temp.directory, "backup.sqlite");
+    atomicJson(join(location.queue, `${randomUUID()}.json`), event("session.started", 0, { session: "queued-for-backup" }));
     service.handle({ action: "backup", data: { destination: backup } });
     const copied = new Store(backup);
-    assert.equal(copied.events().length, 2);
+    assert.equal(copied.events().length, 3);
+    assert.ok(copied.events().some((item) => item.session === "queued-for-backup"));
     copied.close();
     service.handle({ action: "purge", data: { all: true } });
     assert.equal(store.events().length, 0);
     store.close();
   } finally { temp.cleanup(); }
+});
+
+test("corrections preserve manual assignments and affect only the targeted segment", () => {
+  const temp = temporary();
+  const store = new Store(paths(temp.directory).database);
+  try {
+    const service = new Service(store, paths(temp.directory));
+    const time = { start, end: start + hour };
+    const manual = service.handle({ action: "add", data: { ...time, assignment: { issue: "APP-123", organization: "customer" } } }) as { id: string };
+    const id = manual.id;
+    const read = () => service.handle({ action: "report", data: time }) as ReturnType<typeof report>;
+    service.handle({ action: "ignore", data: { id } });
+    assert.equal(read().totalMs, 0);
+    assert.equal(read().intervals[0]?.issue, "APP-123");
+    service.handle({ action: "restore", data: { id } });
+    assert.equal(read().totalMs, hour);
+    assert.equal(read().intervals[0]?.organization, "customer");
+
+    // Restore data ignored by the older release, including a previous explicit assignment.
+    store.correct(id, [{ issue: "APP-456", project: "APP", organization: "customer" }]);
+    store.correct(id, [{ mode: "ignore" }]);
+    service.handle({ action: "restore", data: { id } });
+    assert.equal(read().intervals[0]?.issue, "APP-456");
+    service.handle({ action: "split", data: { id, at: start + 30 * minute, first: { issue: "APP-123", organization: "customer" }, second: { issue: "APP-456", organization: "customer" } } });
+    const first = read().intervals[0]!.id;
+    const second = read().intervals[1]!.id;
+    service.handle({ action: "assign", data: { id: second, assignment: { issue: "APP-789" } } });
+    assert.deepEqual(read().intervals.map((item) => [item.issue, item.organization]), [["APP-123", "customer"], ["APP-789", "customer"]]);
+    service.handle({ action: "ignore", data: { id: first } });
+    assert.equal(read().totalMs, 30 * minute);
+    assert.equal(read().intervals[1]?.issue, "APP-789");
+    service.handle({ action: "restore", data: { id: first } });
+    assert.equal(read().totalMs, hour);
+    assert.equal(read().intervals[0]?.issue, "APP-123");
+    assert.throws(() => service.handle({ action: "edit", data: { id: first, end: start + 40 * minute } }), /overlaps another segment/);
+    service.handle({ action: "split", data: { id: second, at: start + 45 * minute, first: { issue: "APP-789" }, second: { issue: "APP-999" } } });
+    assert.deepEqual(read().intervals.map((item) => [item.issue, item.end - item.start]), [["APP-123", 30 * minute], ["APP-789", 15 * minute], ["APP-999", 15 * minute]]);
+    service.handle({ action: "ignore", data: { id } });
+    assert.equal(read().totalMs, 0);
+    service.handle({ action: "restore", data: { id } });
+    assert.equal(read().totalMs, hour);
+    assert.equal(read().intervals.length, 3);
+  } finally { store.close(); temp.cleanup(); }
+});
+
+test("saved splits are clipped when replay shortens the original interval", () => {
+  const original = reconstruct([event("turn.started", 0, { candidates: [candidate] }), event("turn.completed", 20 * minute)]).intervals[0]!;
+  const edits = new Map([[original.id, [
+    { issue: "APP-123", start, end: start + 30 * minute },
+    { issue: "APP-456", start: start + 30 * minute, end: start + hour },
+  ]]]);
+  const outcome = computeReport(applyCorrections([original], [], edits), { start, end: start + hour }, defaults.policy);
+  assert.equal(outcome.totalMs, 20 * minute);
+  assert.equal(outcome.elapsedMs, 20 * minute);
+  assert.equal(outcome.intervals.length, 1);
 });
 
 test("desktop collector derives issue and repository without persisting the title", async () => {

@@ -56,6 +56,7 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
   const active = new Map<string, OpenInterval>();
   const sessionContext = new Map<string, ActivityEvent>();
   const turnContext = new Map<string, Interval>();
+  const closed = new Set<string>();
   let human: OpenInterval | undefined;
   const close = (open: OpenInterval, end: number, estimated = false, reason?: string): void => {
     if (end <= open.interval.start) return;
@@ -120,7 +121,15 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       for (const [turnKey, previous] of turnContext) if (previous.source === event.source && previous.session === event.session) turnContext.delete(turnKey);
       continue;
     }
+    // Native turn IDs and subagent IDs disambiguate late observations from new work.
+    // Untagged main-agent observations can still reconstruct a missing start.
+    if (event.turn && closed.has(key)) continue;
+    if (event.agent && !event.turn) {
+      if (event.type === "agent.started") closed.delete(key);
+      else if (closed.has(key)) continue;
+    }
     if (event.type === "turn.started" || event.type === "agent.started") {
+      if (event.type === "agent.started") closed.delete(untaggedKey);
       if (current && (event.agent || event.turn) && existingKey === key) { touch(current, event); continue; }
       for (const [openKey, open] of active) {
         if (open.actorIdentity !== actorIdentity(event)) continue;
@@ -129,6 +138,7 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
         else close(open, Math.min(event.at, open.lastAt), true, "missing previous activity end");
         active.delete(openKey);
         turnContext.delete(openKey);
+        closed.add(openKey);
       }
       const parent = event.type === "agent.started" ? [...active.values()].find((item) => item.actorIdentity === actorIdentity({ ...event, agent: undefined }))?.interval : undefined;
       const fallback = parent ?? (context && !event.repository ? makeInterval(context, kind).interval : undefined);
@@ -152,8 +162,15 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       active.set(key, makeInterval(event, "waiting", current?.interval, !current));
       continue;
     }
-    if (["turn.completed", "turn.interrupted", "turn.failed", "agent.completed"].includes(event.type)) {
+    if (terminalEvents.has(event.type)) {
       if (current) { touch(current, event); close(current, event.at); removeCurrent(); }
+      closed.add(key);
+      if (event.agent) closed.add(untaggedKey);
+      if (existingKey) {
+        closed.add(existingKey);
+        turnContext.delete(existingKey);
+      }
+      turnContext.delete(key);
       continue;
     }
     if (["tool.started", "tool.completed", "activity.resumed"].includes(event.type)) {

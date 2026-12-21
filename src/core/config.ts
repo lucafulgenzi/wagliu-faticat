@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, openSync, closeSync, fsyncSync, unlinkSync, lstatSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
 import type { CountingPolicy } from "./types.js";
 
 export type Config = {
@@ -97,6 +97,9 @@ export function saveConfig(location: Paths, config: Config): void {
 }
 
 export function isExcluded(config: Config, repository?: string, app?: string): boolean {
-  return config.paused || Boolean(repository && config.excludedPaths.some((path) => repository === resolve(path) || repository.startsWith(`${resolve(path)}/`)))
+  return config.paused || Boolean(repository && config.excludedPaths.some((path) => {
+    const remaining = relative(resolve(path), resolve(repository));
+    return remaining === "" || (!isAbsolute(remaining) && remaining !== ".." && !remaining.startsWith(`..${sep}`));
+  }))
     || Boolean(app && config.excludedApps.some((name) => name.toLowerCase() === app.toLowerCase()));
 }

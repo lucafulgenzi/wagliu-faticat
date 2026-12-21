@@ -110,3 +110,17 @@ La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la m
 - Prova effettiva nella chat Codex Desktop: il raggruppamento del consuntivo locale ha rilevato 9 minuti e 27 secondi cumulativi sul repository `wagliu-faticat` durante un campione di sviluppo, includendo il lavoro senza issue. I dati precedentemente registrati sono utilizzabili senza migrazione dello schema.
 - Il nome di una cartella non Git deriva dalla directory di lavoro comunicata dall'agente. È possibile consolidare le cartelle tramite regole di progetto per le rendicontazioni per chiave di progetto. Il monitor desktop richiede ancora un adapter finestra/idle funzionante in KDE/Wayland.
 - Verificato anche il pacchetto npm installato in un prefisso isolato. L'aggiornamento dell'installazione locale ha preservato il database, l'intento di recupero e lo storico. Il nuovo servizio systemd e il server MCP stdio hanno restituito il riepilogo per progetto con la sessione Desktop ancora attiva.
+
+## Patch 0.4.1 — Consolidamento
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R12 | Ricostruzione e concorrenza | Gli eventi tardivi con identità di turno/subagente già conclusa non riaprono intervalli. Le suddivisioni persistite vengono limitate all'evidenza ricostruita, evitando durate aggiuntive dopo replay. |
+| R13 | Correzioni e storico | L'esclusione mantiene le correzioni preesistenti, comprese quelle recuperabili dallo storico delle versioni precedenti. Le correzioni dei singoli segmenti preservano i segmenti adiacenti e le suddivisioni rispettano gli orari modificati manualmente. Le revisioni approvate rimangono immutabili. |
+| R14 | Persistenza, privacy e prestazioni | Backup con elaborazione preventiva della coda e flush del file; esclusioni dei percorsi con confronto dei confini delle directory. Indicizzazione delle regole in memoria per repository, accesso SQLite diretto per le attività manuali e riduzione delle letture ripetute delle regole. |
+
+- 50 test core e CLI superati, inclusi 3.000 scenari generativi suddivisi in sei proprietà. Due test nativi con Claude Code e Codex superati su Node.js 24.24.0 e 26.15.0. Coverage linee 86,68%, diramazioni 73,06%, funzioni 88,10%. TypeScript, ESLint e audit npm superati.
+- Microbenchmark sintetico locale su 10.000 intervalli, 500 regole e sette ripetizioni, con uguaglianza verificata delle attribuzioni: mediana 31,58 ms nella 0.4.0 e 7,12 ms nella 0.4.1. Le misure si riferiscono alla fase di applicazione delle regole e delle correzioni, non all'intera richiesta di report.
+- Eseguibile Linux x64 creato con Node.js 26 ufficiale e verificato con i test di recupero, hook, SQLite e MCP. La patch mantiene i comandi e il modello di contabilizzazione esistenti.
+- Resta da verificare il rilevamento desktop su sessioni KDE/Wayland con provider di finestra e inattività effettivamente disponibili e la validazione macOS nativa.
+- Benchmark dell'hook su Linux (30 chiamate, contesto Git): mediana 58,3 ms, p95 66,3 ms, recupero del worker in 1.013 ms. Misura sperimentale; l'esecuzione di una singola prova non stabilisce un andamento prestazionale. Verificato anche il pacchetto npm in un prefisso isolato.

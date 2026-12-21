@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { closeSync, openSync, chmodSync, unlinkSync, existsSync, lstatSync } from "node:fs";
+import { closeSync, openSync, chmodSync, unlinkSync, existsSync, lstatSync, fsyncSync } from "node:fs";
+import { dirname } from "node:path";
 import { validateEvent } from "../core/events.js";
 import type { BootInfo } from "../daemon/processes.js";
 import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext, SessionAssignment, TrackedSession } from "../core/types.js";
@@ -27,6 +28,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_session ON events(session, at);
       CREATE TABLE IF NOT EXISTS corrections (interval_id TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS correction_history (id INTEGER PRIMARY KEY, interval_id TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS correction_history_interval ON correction_history(interval_id,id);
       CREATE TABLE IF NOT EXISTS project_rules (repository TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS manual_intervals (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS approvals (id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, created_at INTEGER NOT NULL, body TEXT NOT NULL);
@@ -152,6 +154,10 @@ export class Store {
     return new Map(this.db.prepare("SELECT interval_id, body FROM corrections").all().map((row) => [String(row.interval_id), JSON.parse(String(row.body)) as Correction[]]));
   }
 
+  correctionHistory(id: string): Correction[][] {
+    return this.db.prepare("SELECT body FROM correction_history WHERE interval_id=? ORDER BY id DESC").all(id).map((row) => JSON.parse(String(row.body)) as Correction[]);
+  }
+
   correct(id: string, corrections: Correction[]): void {
     const body = JSON.stringify(corrections);
     const time = Date.now();
@@ -179,11 +185,23 @@ export class Store {
 
   backup(destination: string): void {
     closeSync(openSync(destination, "wx", 0o600));
-    try { this.db.prepare("VACUUM INTO ?").run(destination); }
+    try {
+      this.db.prepare("VACUUM INTO ?").run(destination);
+      // VACUUM INTO closes its output before returning. Flush the completed copy explicitly.
+      const file = openSync(destination, "r");
+      try { fsyncSync(file); } finally { closeSync(file); }
+      const directory = openSync(dirname(destination), "r");
+      try { fsyncSync(directory); } catch { /* directory fsync is unavailable on some filesystems */ }
+      finally { closeSync(directory); }
+    }
     catch (error) { unlinkSync(destination); throw error; }
   }
 
   manual(): Interval[] { return this.db.prepare("SELECT body FROM manual_intervals").all().map((row) => JSON.parse(String(row.body)) as Interval); }
+  manualInterval(id: string): Interval | undefined {
+    const row = this.db.prepare("SELECT body FROM manual_intervals WHERE id=?").get(id);
+    return row ? JSON.parse(String(row.body)) as Interval : undefined;
+  }
   addManual(interval: Interval, assignment: Assignment): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {

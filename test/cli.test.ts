@@ -71,6 +71,8 @@ test("offline CLI supports project rules, manual corrections and session assignm
     run(["ignore", manual.id]);
     assert.equal(JSON.parse(run(["today", "--date", "2026-12-20", "--json"])).totalMs, 0);
     run(["restore", manual.id]);
+    assert.equal(JSON.parse(run(["today", "--date", "2026-12-20", "--json"])).totalMs, 5400000);
+    run(["restore", manual.id]);
     run(["assign", manual.id, "--issue", "APP-123"]);
     run(["split", manual.id, "--at", "2026-12-20T09:30:00", "--first", "APP-123", "--second", "APP-456"]);
     const report = JSON.parse(run(["today", "--date", "2026-12-20", "--json"]));

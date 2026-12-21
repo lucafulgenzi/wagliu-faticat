@@ -10,7 +10,7 @@ Il modello ammette sessioni concorrenti. Una giornata di otto ore può produrre 
 
 ## Stato del progetto
 
-Versione 0.4.0 con core MVP, server MCP locale, supervisione automatica, recupero durevole degli eventi, test property-based per la concorrenza, monitoraggio live e consuntivi raggruppati per repository o cartella. CLI e core sono verificati su Linux, con copertura automatizzata degli adapter, della persistenza e dei consuntivi. Il ciclo base dei due agenti è verificato tramite i client reali con provider simulati in locale. Rimane da verificare la copertura dei collettori grafici sulle piattaforme target.
+Versione 0.4.1 con core MVP, server MCP locale, supervisione automatica, recupero durevole degli eventi, test property-based per la concorrenza, monitoraggio live e consuntivi raggruppati per repository o cartella. CLI e core sono verificati su Linux, con copertura automatizzata degli adapter, della persistenza e dei consuntivi. Il ciclo base dei due agenti è verificato tramite i client reali con provider simulati in locale. Rimane da verificare la copertura dei collettori grafici sulle piattaforme target.
 
 - MVP con CLI, daemon locale, TypeScript, SQLite, Claude Code, Codex, Git, finestra attiva e rilevamento inattività.
 - Raccolta locale dei soli metadati necessari e conservazione illimitata per impostazione predefinita, con scadenza opzionale configurabile.
@@ -46,7 +46,7 @@ npm run build
 node dist/src/cli/main.js --help
 ```
 
-Per installarlo localmente come comando CLI, si può generare il pacchetto con `npm pack` e installare il tarball tramite `npm install -g ./wagliu-faticat-0.4.0.tgz`. La configurazione degli agenti e l'avvio del monitoraggio sono operazioni esplicite tramite `wagliu-faticat setup`. Vedere la [guida operativa](docs/usage.md).
+Per installarlo localmente come comando CLI, si può generare il pacchetto con `npm pack` e installare il tarball tramite `npm install -g ./wagliu-faticat-0.4.1.tgz`. La configurazione degli agenti e l'avvio del monitoraggio sono operazioni esplicite tramite `wagliu-faticat setup`. Vedere la [guida operativa](docs/usage.md).
 
 Verifica dello sviluppo con `npm run check`, `npm run lint`, `npm test` e `npm run coverage`. I test dei client nativi installati si eseguono esplicitamente con `npm run test:agents` e impiegano provider simulati su loopback.
 

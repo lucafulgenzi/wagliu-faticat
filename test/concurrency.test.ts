@@ -145,3 +145,21 @@ test("property: parallel and replayed tool observations in one turn never add ex
     assert.equal(outcome.intervals.length, 1);
   }), parameters);
 });
+
+test("property: late observations cannot reopen a closed native turn or inflate concurrent work", () => {
+  fc.assert(fc.property(fc.array(fc.integer({ min: 101, max: 250 }), { minLength: 1, maxLength: 30 }), (late) => {
+    const first = { turn: "first", candidates: [{ key: "APP-123", source: "prompt" as const }] };
+    const second = { turn: "second", candidates: [{ key: "APP-456", source: "prompt" as const }] };
+    const events = [signal("first-start", "turn.started", 0, first), signal("first-end", "turn.completed", 100, first),
+      signal("second-start", "turn.started", 110, second), signal("second-end", "turn.completed", 200, second)];
+    late.forEach((at, index) => {
+      events.push(signal(`late-${index}`, index % 2 ? "tool.completed" : "activity.resumed", at, first));
+    });
+    const reconstructed = reconstruct(events.reverse());
+    assert.equal(reconstructed.active.length, 0);
+    const outcome = report(events, 0, 300);
+    assert.equal(outcome.totalMs, 190);
+    assert.equal(outcome.elapsedMs, 190);
+    assert.equal(outcome.intervals.length, 2);
+  }), parameters);
+});
