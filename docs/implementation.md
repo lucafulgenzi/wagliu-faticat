@@ -135,3 +135,14 @@ La [guida al recupero](recovery.md) documenta anche l'attivazione al login, la m
 - 54 test core e CLI superati, inclusi i 3.000 scenari generativi preesistenti. Due test aggiuntivi dei client nativi superati su Node.js 24.24.0 e 26.15.0. Coverage linee 86,85%, diramazioni 75,04%, funzioni 88,56%. TypeScript, ESLint e audit npm superati.
 - Verificati la migrazione da schema 5, l'indipendenza tra chat simultanee, la precedenza delle correzioni, l'immutabilità delle approvazioni e l'idempotenza del replay su sessioni selezionate. Il nuovo criterio è immediato per gli eventi futuri. La rielaborazione storica usa solo gli eventi minimizzati già acquisiti, senza accedere ai prompt integrali o ai transcript dei client.
 - Riprodotta e verificata anche la riapertura di una chat esistente e la transizione dal branch precedente al branch che conferma la issue ereditata. La prova in archivio isolato ha confermato il recupero del residuo prima di aggiornare il servizio locale. Pacchetto npm ed eseguibile Linux standalone verificati.
+
+## Patch 0.4.3 — Replay completo e distribuzione npm
+
+| Review | Ambito | Risultato |
+|---|---|---|
+| R17 | Anteprima dello storico | Il replay supporta l'intero archivio senza limiti di calendario e mostra i conteggi delle issue aggiunte, riassegnate, rimosse e delle sole variazioni dei metadati. Verificati archivi vuoti e intervalli in giorni differenti. |
+| R18 | Coerenza tra anteprima e applicazione | Il `planId` è un'impronta del piano storico. `--apply --expect` rifiuta una rielaborazione variata prima di scrivere i marcatori. Le nuove attività indipendenti non alterano il piano. I marker restano transazionali e i consuntivi approvati immutabili. |
+| R19 | Packaging pubblico | Autorizzata la prima pubblicazione pubblica del pacchetto MIT. Aggiunti metadati del repository e configurazione del registry pubblico; i file di configurazione con possibili segreti sono esclusi da Git. La lista dei file distribuiti resta esplicita. |
+
+- 55 test core e CLI superati, inclusi i 3.000 scenari generativi. Coverage linee 86,82%, diramazioni 75,08%, funzioni 88,60%. TypeScript, ESLint e audit npm superati.
+- Entrambi i test dei client nativi superati su Node.js 24.24.0 e 26.15.0. Verificato l'eseguibile standalone Linux x64. La previsualizzazione npm ha confermato una distribuzione composta da codice compilato, documentazione, manifest e licenza, senza archivi locali o file di credenziali.

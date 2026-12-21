@@ -27,6 +27,8 @@ test("replay defaults to dry-run and explicitly applies historical attribution w
     const fixture: ActivityEvent[] = [
       { id: "legacy-start", version: 1, source: "claude", type: "turn.started", at: start, session: "legacy-claude", candidates: [branch, prompt] },
       { id: "legacy-end", version: 1, source: "claude", type: "turn.completed", at: start + 60000, session: "legacy-claude", candidates: [branch] },
+      { id: "previous-start", version: 1, source: "codex", type: "turn.started", at: start - 86400000, session: "legacy-codex", candidates: [branch, prompt] },
+      { id: "previous-end", version: 1, source: "codex", type: "turn.completed", at: start - 86400000 + 120000, session: "legacy-codex", candidates: [branch] },
     ];
     fixture.forEach((item) => store.ingest(item));
     store.close();
@@ -38,13 +40,47 @@ test("replay defaults to dry-run and explicitly applies historical attribution w
     assert.equal(preview.dryRun, true);
     assert.equal(preview.changes[0].after.issue, "APP-54");
     assert.equal(preview.applied, 0);
+    const history = JSON.parse(cliRun(["replay", "--all", "--json"]));
+    assert.equal(history.eligible, 2);
+    assert.equal(history.changes.length, 2);
+    assert.deepEqual(history.summary, { affectedSessions: 2, resolved: 2, reassigned: 0, removed: 0, metadataOnly: 0, newlyAssignedMs: 180000 });
+    assert.equal(history.range.start, start - 86400000);
+    assert.match(history.planId, /^[a-f0-9]{64}$/);
+    const updated = new Store(database);
+    try {
+      updated.ingest({ ...fixture[0]!, id: "current-start", at: start + 86400000, session: "new-chat" });
+      updated.ingest({ ...fixture[1]!, id: "current-end", at: start + 86400000 + 60000, session: "new-chat" });
+    } finally { updated.close(); }
+    assert.equal(JSON.parse(cliRun(["replay", "--all", "--json"])).planId, history.planId);
+    assert.throws(() => cliRun(["replay", "--all", "--date", "2026-12-20"]), /Choose --all or a date period/);
     assert.equal(JSON.parse(cliRun(["today", "--date", "2026-12-20", "--json"])).totalMs, 0);
     assert.equal(JSON.parse(cliRun(["status"])).running, false);
-    const actual = JSON.parse(cliRun(["replay", "--apply", ...args]));
+    assert.throws(() => cliRun(["replay", "--apply", "--expect", "0".repeat(64), ...args]), /Replay preview changed/);
+    assert.equal(JSON.parse(cliRun(["today", "--date", "2026-12-20", "--json"])).totalMs, 0);
+    const actual = JSON.parse(cliRun(["replay", "--apply", "--expect", preview.planId, ...args]));
     assert.equal(actual.applied, 1);
     assert.equal(JSON.parse(cliRun(["today", "--date", "2026-12-20", "--json"])).rows[0].issue, "APP-54");
     assert.equal(JSON.parse(cliRun(["replay", "--apply", ...args])).applied, 0);
+    assert.throws(() => cliRun(["replay", "--all", "--apply", "--expect", history.planId, "--json"]), /Replay preview changed/);
+    const finalPlan = JSON.parse(cliRun(["replay", "--all", "--json"]));
+    assert.equal(JSON.parse(cliRun(["replay", "--all", "--apply", "--expect", finalPlan.planId, "--json"])).applied, 1);
+    assert.equal(JSON.parse(cliRun(["replay", "--all", "--json"])).changes.length, 0);
     assert.equal(JSON.parse(cliRun(["status"])).running, false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("full-history replay handles an empty archive without starting monitoring", () => {
+  const home = mkdtempSync(join(tmpdir(), "wagliu-empty-replay-"));
+  const env = { ...process.env, WAGLIU_HOME: home };
+  const run = (args: string[]) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", env, timeout: 15000 }));
+  try {
+    const preview = run(["replay", "--all", "--json"]);
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.eligible, 0);
+    assert.equal(preview.changes.length, 0);
+    assert.equal(preview.before.totalMs, 0);
+    assert.equal(preview.after.totalMs, 0);
+    assert.equal(run(["status"]).running, false);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

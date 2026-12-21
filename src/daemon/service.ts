@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve, posix } from "node:path";
 import { loadConfig, saveConfig, validateConfig } from "../core/config.js";
 import type { Paths } from "../core/config.js";
 import { reconstruct } from "../core/intervals.js";
-import { applyCorrections, assignment, computeReport, isWholeIgnore } from "../core/report.js";
+import { applyCorrections, assignment, computeReport, isWholeIgnore, period } from "../core/report.js";
 import type { ActivityKind, Assignment, Correction, Interval, Range, ResolvedInterval, SessionAssignment } from "../core/types.js";
 import type { AttributionPolicy, Report } from "../core/report.js";
 import type { Store } from "../storage/store.js";
@@ -53,11 +53,39 @@ function eventId(intervalId: string): string {
 type CorrectionTarget = { raw: Interval; automatic: ResolvedInterval; effective: ResolvedInterval; edits: Correction[]; ignored: boolean; segment?: { interval: ResolvedInterval; index?: number } };
 type Attribution = Pick<ResolvedInterval, "issue" | "project" | "organization" | "confidence">;
 export type ReplayResult = {
-  dryRun: boolean; range: Range; agent: string; session?: string; eligible: number; applied: number;
+  dryRun: boolean; range: Range; agent: string; session?: string; eligible: number; applied: number; planId: string;
   changes: { id: string; source: Interval["source"]; sessionId: string; start: number; end: number; durationMs: number; kind: ActivityKind; selected: boolean; before: Attribution; after: Attribution }[];
+  summary: { affectedSessions: number; resolved: number; reassigned: number; removed: number; metadataOnly: number; newlyAssignedMs: number };
   before: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "rows">;
   after: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "rows">;
 };
+
+function historicalRange(intervals: Interval[]): Range {
+  if (!intervals.length) return period("today");
+  let start = intervals[0]!.start;
+  let end = intervals[0]!.end;
+  for (const interval of intervals) {
+    start = Math.min(start, interval.start);
+    end = Math.max(end, interval.end);
+  }
+  return { start, end, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+}
+
+function summarizeReplay(changes: ReplayResult["changes"]): ReplayResult["summary"] {
+  const affected = new Set<string>();
+  const summary = { affectedSessions: 0, resolved: 0, reassigned: 0, removed: 0, metadataOnly: 0, newlyAssignedMs: 0 };
+  for (const change of changes) {
+    affected.add(JSON.stringify([change.source, change.sessionId]));
+    if (!change.before.issue && change.after.issue) {
+      summary.resolved++;
+      if (change.selected) summary.newlyAssignedMs += change.durationMs;
+    } else if (change.before.issue && !change.after.issue) summary.removed++;
+    else if (change.before.issue !== change.after.issue) summary.reassigned++;
+    else summary.metadataOnly++;
+  }
+  summary.affectedSessions = affected.size;
+  return summary;
+}
 
 export class Service {
   constructor(private readonly store: Store, private readonly location: Paths, private readonly desktopStatus: () => string = () => "unavailable") {}
@@ -136,24 +164,29 @@ export class Service {
     return computeReport(applyCorrections(this.activities(time), this.store.rules(), this.store.corrections(), this.store.sessionAssignments(), this.attributionPolicy()), time, loadConfig(this.location).policy);
   }
 
-  private replay(input: unknown, apply: boolean): ReplayResult {
+  private replay(input: unknown, apply: boolean, checked = false): ReplayResult {
     const data = object(input);
-    const time = range(data.range);
+    if (data.all !== undefined && typeof data.all !== "boolean") throw new Error("Invalid all-history option");
+    if (data.all && data.range !== undefined) throw new Error("Choose all history or a date period");
+    const requested = data.all ? undefined : range(data.range);
     const agent = data.agent ?? "all";
     if (agent !== "all" && agent !== "claude" && agent !== "codex") throw new Error("Choose claude, codex or all");
     const session = data.session === undefined ? undefined : string(data.session);
+    const expected = checked ? string(data.expect) : undefined;
+    if (expected !== undefined && !/^[a-f0-9]{64}$/.test(expected)) throw new Error("Expected a replay plan ID from a dry-run");
     if (apply) drain(this.location, this.store);
-    const intervals = this.activities(time).filter((item) => (item.source === "claude" || item.source === "codex") && (agent === "all" || item.source === agent) && (!session || item.session === session));
+    const intervals = this.activities(requested).filter((item) => (item.source === "claude" || item.source === "codex") && (agent === "all" || item.source === agent) && (!session || item.session === session));
     const rules = this.store.rules();
     const corrections = this.store.corrections();
     const assignments = this.store.sessionAssignments();
     const counting = loadConfig(this.location).policy;
     const current = this.attributionPolicy();
-    const project = (policy: AttributionPolicy): Report => computeReport(applyCorrections(intervals, rules, corrections, assignments, policy), time, counting);
-    const before = project(current);
+    const original = applyCorrections(intervals, rules, corrections, assignments, current);
+    const time = requested ?? historicalRange(original);
+    const before = computeReport(original, time, counting);
     const visible = new Set(before.intervals.map((item) => item.id.split("/")[0]!));
     const eligible = new Set(intervals.filter((item) => visible.has(item.id) && !current(item)).map((item) => item.id));
-    const after = project((item) => current(item) || eligible.has(item.id));
+    const after = computeReport(applyCorrections(intervals, rules, corrections, assignments, (item) => current(item) || eligible.has(item.id)), time, counting);
     const previous = new Map(before.intervals.map((item) => [item.id, item]));
     const fields = (item: ResolvedInterval) => ({ issue: item.issue, project: item.project, organization: item.organization, confidence: item.confidence });
     const changes = after.intervals.flatMap((item) => {
@@ -161,9 +194,12 @@ export class Service {
       if (!old || JSON.stringify(fields(old)) === JSON.stringify(fields(item))) return [];
       return [{ id: item.id, source: item.source, sessionId: item.session, start: item.start, end: item.end, durationMs: item.end - item.start, kind: item.kind, selected: item.selected, before: fields(old), after: fields(item) }];
     });
+    // Hash only the historical plan so unrelated new activity does not invalidate an all-history preview.
+    const planId = createHash("sha256").update(JSON.stringify({ scope: requested ?? "all", agent, session, eligible: [...eligible].sort(), changes })).digest("hex");
+    if (expected !== undefined && expected !== planId) throw new Error("Replay preview changed; run a new dry-run before applying");
     const summary = (report: Report) => ({ totalMs: report.totalMs, unassignedMs: report.unassignedMs, elapsedMs: report.elapsedMs, rows: report.rows });
     const applied = apply ? this.store.markAttributionReplayed([...eligible]) : 0;
-    return { dryRun: !apply, range: time, agent, session, eligible: eligible.size, applied, changes, before: summary(before), after: summary(after) };
+    return { dryRun: !apply, range: time, agent, session, eligible: eligible.size, applied, planId, changes, summary: summarizeReplay(changes), before: summary(before), after: summary(after) };
   }
 
   handle(message: Request): unknown {
@@ -200,6 +236,7 @@ export class Service {
       case "report": return this.report(range(message.data));
       case "replay.preview": return this.replay(message.data, false);
       case "replay.apply": return this.replay(message.data, true);
+      case "replay.applyChecked": return this.replay(message.data, true, true);
       case "approved": return this.store.approval(range(message.data)) ?? null;
       case "approve": {
         const time = range(message.data);

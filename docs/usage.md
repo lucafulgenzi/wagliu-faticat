@@ -1,8 +1,15 @@
-# Guida operativa — wagliu-faticat 0.4.2
+# Guida operativa — wagliu-faticat 0.4.3
 
 ## Installazione locale
 
 Requisiti principali: Node.js 24+, npm e Git. I comandi sono pensati per Linux e macOS.
+
+Per installare una versione pubblicata sul registry npm:
+
+```bash
+npm install -g wagliu-faticat
+wagliu-faticat --version
+```
 
 Dal repository:
 
@@ -10,7 +17,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.4.2.tgz
+npm install -g ./wagliu-faticat-0.4.3.tgz
 wagliu-faticat --help
 ```
 
@@ -117,9 +124,13 @@ La versione 0.4.2 consente di ricalcolare l'attribuzione degli eventi normalizza
 wagliu-faticat replay --dry-run --period today --agent claude
 wagliu-faticat replay --apply --period today --agent claude
 wagliu-faticat replay --dry-run --date 2026-12-20 --agent claude --session SESSION_ID --json
+wagliu-faticat replay --all --dry-run
+wagliu-faticat replay --all --apply --expect PLAN_ID
 ```
 
 Il replay opera sul registro persistente degli hook e conserva eventi originali, durate, correzioni manuali e revisioni approvate. Gli eventi mai acquisiti e i prompt integrali non sono disponibili per la rielaborazione. Le attività nuove utilizzano subito il criterio aggiornato; quelle esistenti prima della migrazione conservano l'attribuzione precedente fino al replay. L'applicazione è idempotente e riguarda l'intero intervallo selezionato, anche quando supera il confine del periodo richiesto.
+
+Con `--all` la rielaborazione analizza l'intero archivio disponibile, anche su più periodi. Il riepilogo distingue nuove associazioni, riassegnazioni, rimozioni di issue e variazioni dei soli metadati. L'anteprima restituisce un `planId`; passandolo a `--apply --expect` l'applicazione si interrompe se le modifiche previste non coincidono più. Le nuove attività indipendenti dal piano storico non invalidano l'anteprima.
 
 Le regole `projects set` possono identificare anche una cartella senza Git. In quel caso si usa la cartella di lavoro esatta, normalizzata sul filesystem. Se l'agente non comunica alcuna cartella, l'attività rimane senza contesto di progetto.
 
@@ -163,4 +174,4 @@ Il comando `wagliu-faticat mcp` avvia un server MCP stdio locale per Claude Code
 
 ## Licenza
 
-MIT. Il pacchetto è installabile localmente, mentre la pubblicazione su un registry è separata dall'installazione e dallo sviluppo.
+MIT. Il pacchetto è predisposto per la distribuzione pubblica sul registry npm. La configurazione degli hook e il monitoraggio rimangono operazioni esplicite dopo l'installazione.

@@ -1,8 +1,27 @@
 {
   "name": "wagliu-faticat",
-  "version": "0.4.2",
-  "private": true,
+  "version": "0.4.3",
   "description": "Local-first time tracking for human and AI development activity",
+  "keywords": [
+    "time-tracking",
+    "local-first",
+    "claude-code",
+    "codex",
+    "mcp",
+    "timesheet"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lucafulgenzi/wagliu-faticat.git"
+  },
+  "homepage": "https://github.com/lucafulgenzi/wagliu-faticat#readme",
+  "bugs": {
+    "url": "https://github.com/lucafulgenzi/wagliu-faticat/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "engines": {
     "node": ">=24.0.0"

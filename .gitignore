@@ -5,3 +5,7 @@ dist/
 .coverage/
 coverage/
 artifacts/
+.npmrc
+.env
+.env.*
+!.env.example

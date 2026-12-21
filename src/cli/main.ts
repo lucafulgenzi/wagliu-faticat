@@ -37,7 +37,7 @@ Usage:
   wagliu-faticat doctor [--json]
   wagliu-faticat today|week|month [--date YYYY-MM-DD] [--approved] [--by-project] [--json]
   wagliu-faticat review [--period today|week|month] [--date YYYY-MM-DD] [--all] [--json]
-  wagliu-faticat replay [--dry-run | --apply] [--period today|week|month] [--date YYYY-MM-DD] [--agent claude|codex|all] [--session SESSION_ID] [--json]
+  wagliu-faticat replay [--dry-run | --apply [--expect PLAN_ID]] [--all | --period today|week|month] [--date YYYY-MM-DD] [--agent claude|codex|all] [--session SESSION_ID] [--json]
   wagliu-faticat approve [--period today|week|month] [--date YYYY-MM-DD]
   wagliu-faticat export [--period today|week|month] [--date YYYY-MM-DD] [--format csv|json] [--approved] [--by-project]
   wagliu-faticat assign <interval-id> [--issue APP-123] [--project APP] [--organization NAME]
@@ -117,15 +117,15 @@ async function main(args: string[]): Promise<void> {
   if (!args.length || args[0] === "help" || args.includes("--help")) { console.log(help); return; }
   if (args[0] === "--version") { console.log(APP_VERSION); return; }
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-    date: { type: "string" }, period: { type: "string", default: "today" }, json: { type: "boolean" }, approved: { type: "boolean" },
+    date: { type: "string" }, period: { type: "string" }, json: { type: "boolean" }, approved: { type: "boolean" },
     format: { type: "string", default: "csv" }, issue: { type: "string" }, project: { type: "string" }, organization: { type: "string" },
     at: { type: "string" }, first: { type: "string" }, second: { type: "string" }, start: { type: "string" }, end: { type: "string" },
-    interval: { type: "string" }, count: { type: "string" }, "by-project": { type: "boolean" }, "dry-run": { type: "boolean" }, apply: { type: "boolean" }, session: { type: "string" },
+    interval: { type: "string" }, count: { type: "string" }, "by-project": { type: "boolean" }, "dry-run": { type: "boolean" }, apply: { type: "boolean" }, session: { type: "string" }, expect: { type: "string" },
     agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, "read-only": { type: "boolean" }, all: { type: "boolean" },
   } });
   const [command, sub, third, fourth] = positionals;
   const location = paths();
-  const timeRange = (name = values.period): ReturnType<typeof period> => {
+  const timeRange = (name = values.period ?? "today"): ReturnType<typeof period> => {
     if (name !== "today" && name !== "week" && name !== "month") throw new Error("Choose today, week or month");
     return period(name, values.date);
   };
@@ -191,10 +191,18 @@ async function main(args: string[]): Promise<void> {
     }
     case "replay": {
       if (values["dry-run"] && values.apply) throw new Error("Choose --dry-run or --apply");
-      const replay = await call(location, values.apply ? "replay.apply" : "replay.preview", { range: timeRange(), agent: values.agent, session: values.session }) as ReplayResult;
+      if (values.all && (values.period || values.date)) throw new Error("Choose --all or a date period");
+      if (values.expect !== undefined && !values.apply) throw new Error("--expect requires --apply");
+      const action = values.apply ? (values.expect === undefined ? "replay.apply" : "replay.applyChecked") : "replay.preview";
+      const replay = await call(location, action, { all: values.all, range: values.all ? undefined : timeRange(), agent: values.agent, session: values.session, expect: values.expect }) as ReplayResult;
       if (values.json) json(replay);
       else {
         console.log(`${replay.dryRun ? "Preview" : "Applied"}: ${replay.eligible} eligible intervals, ${replay.changes.length} attribution changes, ${replay.applied} persisted`);
+        if (replay.summary) {
+          console.log(`${replay.summary.affectedSessions} affected sessions | New issue: ${replay.summary.resolved} | Reassigned: ${replay.summary.reassigned} | Removed issue: ${replay.summary.removed} | Metadata only: ${replay.summary.metadataOnly}`);
+          console.log(`Newly assigned work: ${duration(replay.summary.newlyAssignedMs)}`);
+        }
+        if (replay.dryRun && replay.planId) console.log(`Replay plan: ${replay.planId}`);
         if (replay.changes.length) console.table(replay.changes.map((item) => ({
           source: item.source, start: new Date(item.start).toLocaleString(), duration: duration(item.durationMs),
           before: item.before.issue ?? item.before.project ?? "—", after: item.after.issue ?? item.after.project ?? "—", confidence: item.after.confidence,
