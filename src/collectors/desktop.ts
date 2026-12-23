@@ -2,16 +2,18 @@ import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
-import { basename } from "node:path";
+import { homedir, hostname } from "node:os";
+import { basename, join } from "node:path";
+import { existsSync } from "node:fs";
 import { candidatesFrom } from "../core/events.js";
 import { isExcluded } from "../core/config.js";
 import type { Config } from "../core/config.js";
 import type { ActivityEvent, WorkspaceContext } from "../core/types.js";
+import { desktopEnvironment, NativeWaylandIdle, waylandSocket } from "./wayland.js";
 
 const exec = promisify(execFile);
-async function command(program: string, args: string[]): Promise<string | undefined> {
-  try { return (await exec(program, args, { timeout: 1000, maxBuffer: 65536, encoding: "utf8" })).stdout.trim(); }
+async function command(program: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string | undefined> {
+  try { return (await exec(program, args, { timeout: 1000, maxBuffer: 65536, encoding: "utf8", env })).stdout.trim(); }
   catch { return undefined; }
 }
 
@@ -47,14 +49,14 @@ class WaylandIdle {
   private idle = false;
   private retryAt = 0;
 
-  read(seconds: number): number | undefined {
+  read(seconds: number, env?: NodeJS.ProcessEnv): number | undefined {
     if (this.child && this.threshold !== seconds) this.close();
     if (!this.child && Date.now() >= this.retryAt) {
       this.threshold = seconds;
       this.idle = false;
       this.retryAt = Date.now() + 60000;
       // Explicitly ignore the user's swayidle configuration. These callbacks only emit a status signal.
-      const child = spawn("swayidle", ["-C", "/dev/null", "-w", "timeout", String(seconds), "printf 'idle\\n'", "resume", "printf 'active\\n'"], { stdio: ["ignore", "pipe", "ignore"] });
+      const child = spawn("swayidle", ["-C", "/dev/null", "-w", "timeout", String(seconds), "printf 'idle\\n'", "resume", "printf 'active\\n'"], { stdio: ["ignore", "pipe", "ignore"], env });
       this.child = child;
       let pending = "";
       child.stdout?.setEncoding("utf8");
@@ -86,31 +88,38 @@ class WaylandIdle {
   }
 }
 
-async function linux(idleWatcher: WaylandIdle, threshold: number): Promise<DesktopReading> {
-  const wayland = process.env.XDG_SESSION_TYPE === "wayland" || Boolean(process.env.WAYLAND_DISPLAY);
+async function linux(idleWatcher: WaylandIdle, nativeIdle: NativeWaylandIdle, threshold: number, environment: NodeJS.ProcessEnv): Promise<DesktopReading> {
+  const wayland = environment.XDG_SESSION_TYPE === "wayland" || Boolean(environment.WAYLAND_DISPLAY);
   let idleSeconds: number | undefined;
-  const xIdle = !wayland && await command("xprintidle", []);
+  const xIdle = !wayland && await command("xprintidle", [], environment);
   if (xIdle && /^\d+$/.test(xIdle)) idleSeconds = Number(xIdle) / 1000;
   if (idleSeconds === undefined) {
-    const gnome = await command("gdbus", ["call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor", "--object-path", "/org/gnome/Mutter/IdleMonitor/Core", "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"]);
+    const gnome = await command("gdbus", ["call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor", "--object-path", "/org/gnome/Mutter/IdleMonitor/Core", "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"], environment);
     const match = gnome?.match(/uint64\s+(\d+)/);
     if (match) idleSeconds = Number(match[1]) / 1000;
   }
   if (idleSeconds === undefined) {
-    const kde = await command("qdbus6", ["org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.GetSessionIdleTime"]);
+    const kde = await command("qdbus6", ["org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.GetSessionIdleTime"], environment);
     if (kde && /^\d+$/.test(kde)) idleSeconds = Number(kde);
   }
   if (wayland) {
-    if (idleSeconds === undefined) idleSeconds = idleWatcher.read(threshold);
+    if (idleSeconds === undefined) idleSeconds = nativeIdle.read(waylandSocket(environment), threshold);
+    else nativeIdle.close();
+    if (idleSeconds === undefined && !nativeIdle.connected) idleSeconds = idleWatcher.read(threshold, environment);
     else idleWatcher.close();
-    const id = await command("kdotool", ["getactivewindow"]);
-    if (!id) return { idleSeconds, provider: "wayland (window unavailable)" };
-    const [app, title] = await Promise.all([command("kdotool", ["getwindowclassname", id]), command("kdotool", ["getwindowname", id])]);
-    return { idleSeconds, app, title, provider: "kdotool" };
+    const installed = join(homedir(), ".local", "bin", "kdotool");
+    const windowTool = existsSync(installed) ? installed : "kdotool";
+    const id = await command(windowTool, ["getactivewindow"], environment);
+    const provider = nativeIdle.connected ? "wayland native idle" : "wayland";
+    if (!id) return { idleSeconds, provider };
+    const [app, title] = await Promise.all([command(windowTool, ["getwindowclassname", id], environment), command(windowTool, ["getwindowname", id], environment)]);
+    return { idleSeconds, app, title, provider: `${provider}; kdotool` };
   }
-  const root = await command("xprop", ["-root", "_NET_ACTIVE_WINDOW"]);
+  nativeIdle.close();
+  idleWatcher.close();
+  const root = await command("xprop", ["-root", "_NET_ACTIVE_WINDOW"], environment);
   const id = root?.match(/0x[0-9a-f]+/i)?.[0];
-  const info = id && id !== "0x0" ? await command("xprop", ["-id", id, "WM_CLASS", "_NET_WM_NAME", "WM_NAME"]) : undefined;
+  const info = id && id !== "0x0" ? await command("xprop", ["-id", id, "WM_CLASS", "_NET_WM_NAME", "WM_NAME"], environment) : undefined;
   const app = info?.match(/WM_CLASS[^=]*=\s*"[^"]*",\s*"([^"]*)"/)?.[1];
   const title = info?.match(/(?:_NET_WM_NAME|WM_NAME)[^=]*=\s*"(.*)"/)?.[1];
   return { idleSeconds, app, title, provider: "x11" };
@@ -142,6 +151,9 @@ export function matchWorkspace(title: string | undefined, workspaces: WorkspaceC
 export class DesktopCollector {
   private readonly session = randomUUID();
   private readonly idleWatcher = new WaylandIdle();
+  private readonly nativeIdle = new NativeWaylandIdle();
+  private environment = process.env;
+  private environmentCheckedAt = 0;
   private closed = false;
   private lastSample = 0;
   private lastKind: ActivityEvent["type"] | undefined;
@@ -155,18 +167,27 @@ export class DesktopCollector {
     if (config.paused || !config.monitorHuman) {
       if (this.lastKind === "human.active") this.emit("human.idle", now, emit);
       this.idleWatcher.close();
+      this.nativeIdle.close();
       this.status = "paused";
       return;
     }
     if (this.lastSample && now - this.lastSample > config.sampleSeconds * 3000) this.emit("system.suspended", this.lastSample, emit);
     this.lastSample = now;
     const external = this.readOverride ? await this.readOverride(config) : config.activityWatch ? await activityWatch() : undefined;
-    if (external) this.idleWatcher.close();
-    const reading = external ?? (process.platform === "darwin" ? await mac() : await linux(this.idleWatcher, config.idleSeconds));
-    if (this.closed) { this.idleWatcher.close(); return; }
+    if (external) { this.idleWatcher.close(); this.nativeIdle.close(); }
+    if (!external && process.platform === "linux" && now - this.environmentCheckedAt >= 30000) {
+      this.environmentCheckedAt = now;
+      this.environment = desktopEnvironment(process.env, await command("systemctl", ["--user", "show-environment"]) ?? "");
+    }
+    const reading = external ?? (process.platform === "darwin" ? await mac() : await linux(this.idleWatcher, this.nativeIdle, config.idleSeconds, this.environment));
+    if (this.closed) { this.idleWatcher.close(); this.nativeIdle.close(); return; }
     this.status = `${reading.provider}; idle ${reading.idleSeconds === undefined ? "unavailable" : "available"}; window ${reading.app ? "available" : "unavailable"}`;
     const workspace = matchWorkspace(reading.title, workspaces);
-    if (reading.idleSeconds === undefined || reading.idleSeconds >= config.idleSeconds || isExcluded(config, workspace?.worktree, reading.app)
+    if (reading.idleSeconds === undefined) {
+      if (this.lastKind !== "human.unavailable") this.emit("human.unavailable", now, emit);
+      return;
+    }
+    if (reading.idleSeconds >= config.idleSeconds || isExcluded(config, workspace?.worktree, reading.app)
       || isExcluded(config, workspace?.repository) || config.excludedPaths.some((path) => reading.title?.includes(path))) {
       if (this.lastKind !== "human.idle") this.emit("human.idle", now, emit);
       return;
@@ -176,7 +197,7 @@ export class DesktopCollector {
     emit(event);
   }
 
-  close(): void { this.closed = true; this.idleWatcher.close(); }
+  close(): void { this.closed = true; this.idleWatcher.close(); this.nativeIdle.close(); }
 
   private sessionFor(at: number): string { return `${this.session}:${new Date(at).toISOString().slice(0, 10)}`; }
 

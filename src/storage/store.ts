@@ -4,9 +4,9 @@ import { closeSync, openSync, chmodSync, unlinkSync, existsSync, lstatSync, fsyn
 import { dirname } from "node:path";
 import { validateEvent } from "../core/events.js";
 import type { BootInfo } from "../daemon/processes.js";
-import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext, SessionAssignment, TrackedSession } from "../core/types.js";
+import type { ActivityEvent, Assignment, Correction, Interval, ProjectRule, Range, WorkspaceContext, SessionAssignment, TrackedSession, TranscriptHint } from "../core/types.js";
 
-export const STORAGE_SCHEMA_VERSION = 6;
+export const STORAGE_SCHEMA_VERSION = 7;
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -39,6 +39,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS session_assignment_history (id INTEGER PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS runtime_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS attribution_replay (interval_id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS transcript_attribution (interval_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, body TEXT NOT NULL, applied_at INTEGER NOT NULL);
       PRAGMA user_version = ${STORAGE_SCHEMA_VERSION};`);
       if (version < 2) this.db.exec("INSERT OR REPLACE INTO event_streams SELECT session, MIN(at), MAX(at) FROM events GROUP BY session");
       if (version < 3) this.db.exec(`ALTER TABLE project_rules RENAME TO project_rules_legacy;
@@ -169,14 +170,25 @@ export class Store {
     return { legacyThrough: boundary ? Number(boundary.value) : undefined, replayed: new Set(this.db.prepare("SELECT interval_id FROM attribution_replay").all().map((row) => String(row.interval_id))) };
   }
 
-  markAttributionReplayed(ids: string[]): number {
+  transcriptHints(): Map<string, TranscriptHint> {
+    return new Map(this.db.prepare("SELECT interval_id, body FROM transcript_attribution").all().map((row) => [String(row.interval_id), JSON.parse(String(row.body)) as TranscriptHint]));
+  }
+
+  markAttributionReplayed(ids: string[], hints: ReadonlyMap<string, TranscriptHint> = new Map()): number {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const statement = this.db.prepare("INSERT INTO attribution_replay(interval_id,applied_at) VALUES (?,?) ON CONFLICT(interval_id) DO NOTHING");
       const now = Date.now();
-      const applied = ids.reduce((count, id) => count + Number(statement.run(id, now).changes), 0);
+      const applied = new Set(ids.filter((id) => statement.run(id, now).changes !== 0));
+      const saveHint = this.db.prepare(`INSERT INTO transcript_attribution(interval_id,event_id,body,applied_at) VALUES (?,?,?,?)
+        ON CONFLICT(interval_id) DO UPDATE SET body=excluded.body,applied_at=excluded.applied_at WHERE body<>excluded.body`);
+      for (const [id, hint] of hints) {
+        // An interval derives its identity from the first observed event. Never create an orphaned hint.
+        const eventId = id.slice(0, id.lastIndexOf(":"));
+        if (this.eventTime(eventId) !== undefined && saveHint.run(id, eventId, JSON.stringify(hint), now).changes !== 0) applied.add(id);
+      }
       this.db.exec("COMMIT");
-      return applied;
+      return applied.size;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
@@ -251,6 +263,7 @@ export class Store {
     try {
       const removed = Number(this.db.prepare("DELETE FROM events WHERE at < ? AND (session LIKE 'desktop:%' OR session IN (SELECT session FROM event_streams WHERE last_at < ?)) AND (session <> 'desktop:control' OR NOT EXISTS (SELECT 1 FROM event_streams s WHERE s.session NOT LIKE 'desktop:%' AND s.first_at <= events.at AND s.last_at >= ?))").run(cutoff, cutoff, cutoff).changes);
       if (removed) {
+        this.db.exec("DELETE FROM transcript_attribution WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.id = transcript_attribution.event_id)");
         this.db.exec("DELETE FROM event_streams WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.session = event_streams.session)");
         this.db.prepare("UPDATE event_streams SET first_at = (SELECT MIN(at) FROM events WHERE events.session = event_streams.session) WHERE session LIKE 'desktop:%' AND first_at < ?").run(cutoff);
       }
@@ -262,7 +275,7 @@ export class Store {
   purge(): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec("DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; DELETE FROM runtime_metadata; DELETE FROM attribution_replay;");
+      this.db.exec("DELETE FROM events; DELETE FROM event_streams; DELETE FROM corrections; DELETE FROM correction_history; DELETE FROM manual_intervals; DELETE FROM approvals; DELETE FROM project_rules; DELETE FROM worktrees; DELETE FROM session_assignments; DELETE FROM session_assignment_history; DELETE FROM runtime_metadata; DELETE FROM attribution_replay; DELETE FROM transcript_attribution;");
       this.db.prepare("INSERT INTO runtime_metadata(key,value) VALUES('purged_before',?)").run(String(Date.now()));
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }

@@ -1,11 +1,40 @@
 import { uniqueCandidates } from "./events.js";
+import { logicalProject } from "./report.js";
 import type { ActivityEvent, ActivityKind, Interval } from "./types.js";
 
-type OpenInterval = { interval: Interval; lastAt: number; actorIdentity: string; branch?: string };
-type SessionHint = { key: string; worktree?: string; repository?: string; branch?: string; suspended?: boolean };
+type OpenInterval = { interval: Interval; lastAt: number; actorIdentity: string; branch?: string; boundaryBranch?: string };
+type ScopedEvent = ActivityEvent & { projectId?: string };
+type Workspace = Pick<ScopedEvent, "worktree" | "repository" | "projectId" | "branch">;
+type SessionHint = Workspace & { key: string; suspended?: boolean };
 
-function sameWorkspace(hint: SessionHint, event: ActivityEvent): boolean {
-  return hint.repository === event.repository && hint.worktree === event.worktree && hint.branch === event.branch;
+function taskHint(key: string, event: ScopedEvent): SessionHint {
+  const { projectId, worktree, repository, branch } = event;
+  return { key, projectId, worktree, repository, branch };
+}
+
+function scopedEvent(event: ActivityEvent, context?: ScopedEvent): ScopedEvent {
+  if (!event.repository && !event.worktree) {
+    if (!context || event.agent || !["session.started", "turn.started"].includes(event.type)) return event;
+    return {
+      ...event, repository: context.repository, worktree: context.worktree, directory: context.directory,
+      branch: event.branch ?? context.branch, projectId: context.projectId,
+    };
+  }
+  // Keep the observed directory for review. A scratch folder alone is not a new project.
+  const scratch = !event.repository && event.worktree && /^(?:\/(?:private\/)?(?:var\/)?tmp(?:\/|$))|(?:^|\/)(?:\.?notes|scratchpad|\.scratch)(?:\/|$)/i.test(event.worktree);
+  const projectId = scratch && context?.projectId ? context.projectId : logicalProject(event, context?.projectId).projectId;
+  return { ...event, projectId };
+}
+
+function relatedWorkspace(previous: Workspace, event: ScopedEvent): boolean {
+  if (!previous.projectId || previous.projectId !== event.projectId) return false;
+  // Two linked checkouts of the same Git repository can be on different tasks.
+  return !previous.repository || previous.repository !== event.repository || previous.worktree === event.worktree;
+}
+
+function sameWorkspace(hint: SessionHint, event: ScopedEvent): boolean {
+  if (hint.repository === event.repository && hint.worktree === event.worktree) return hint.branch === event.branch;
+  return relatedWorkspace(hint, event) && !event.candidates.some((item) => item.source === "branch" && item.key !== hint.key);
 }
 
 function actorKey(event: ActivityEvent): string {
@@ -36,19 +65,24 @@ function desktopEpoch(session: string): string {
   return session.replace(/:\d{4}-\d{2}-\d{2}$/, "");
 }
 
-function makeInterval(event: ActivityEvent, kind: ActivityKind, context?: Interval, estimated = false): OpenInterval {
-  return { lastAt: event.at, actorIdentity: actorIdentity(event), branch: event.branch, interval: {
+function makeInterval(event: ScopedEvent, kind: ActivityKind, context?: Interval, estimated = false): OpenInterval {
+  const inheritWorkspace = !event.repository && !event.worktree;
+  return { lastAt: event.at, actorIdentity: actorIdentity(event), branch: event.branch, boundaryBranch: event.branch, interval: {
     id: `${event.id}:${kind}`, start: event.at, end: event.at, kind, source: event.source,
-    session: event.session, actor: actorKey(event), repository: event.repository ?? context?.repository,
-    worktree: event.worktree ?? context?.worktree, directory: event.directory ?? context?.directory, app: event.app ?? context?.app,
+    session: event.session, actor: actorKey(event), turn: event.turn ?? context?.turn, projectId: event.projectId ?? context?.projectId,
+    repository: inheritWorkspace ? context?.repository : event.repository, worktree: inheritWorkspace ? context?.worktree : event.worktree,
+    directory: inheritWorkspace ? context?.directory : event.directory, app: event.app ?? context?.app,
     candidates: uniqueCandidates([...(context?.candidates ?? []), ...event.candidates]),
     quality: estimated ? "estimated" : "observed", eventIds: [event.id],
   } };
 }
 
-function touch(open: OpenInterval, event: ActivityEvent): void {
+function touch(open: OpenInterval, event: ScopedEvent): void {
   open.lastAt = Math.max(open.lastAt, event.at);
   open.interval.eventIds.push(event.id);
+  // Keep the historical segmentation key independent of task attribution. A tool
+  // can report a different branch without changing the project's intended work.
+  open.boundaryBranch = event.branch ?? open.boundaryBranch;
   // An inherited issue is reliable only while the observed workspace remains the same.
   const workspaceChanged = (event.worktree !== undefined && open.interval.worktree !== undefined && event.worktree !== open.interval.worktree)
     || (event.repository !== undefined && open.interval.repository !== undefined && event.repository !== open.interval.repository);
@@ -56,9 +90,13 @@ function touch(open: OpenInterval, event: ActivityEvent): void {
   if (workspaceChanged || branchChanged) {
     const branchKeys = [...new Set(event.candidates.filter((candidate) => candidate.source === "branch").map((candidate) => candidate.key))];
     const confirmsIssue = branchKeys.length === 1 && open.interval.candidates.some((candidate) => candidate.source === "session" && candidate.key === branchKeys[0]);
-    if (workspaceChanged || !confirmsIssue) open.interval.candidates = open.interval.candidates.filter((candidate) => candidate.source !== "session");
+    const compatible = workspaceChanged ? relatedWorkspace(open.interval, event) && (!branchKeys.length || confirmsIssue) : confirmsIssue;
+    if (!compatible) open.interval.candidates = open.interval.candidates.filter((candidate) => candidate.source !== "session");
   }
-  open.interval.candidates = uniqueCandidates([...open.interval.candidates, ...event.candidates]);
+  // A tool may briefly execute in another checkout. Its branch does not describe this task.
+  if (!workspaceChanged) open.interval.candidates = uniqueCandidates([...open.interval.candidates, ...event.candidates]);
+  open.interval.projectId ??= event.projectId;
+  if (workspaceChanged) return;
   open.interval.repository ??= event.repository;
   open.interval.worktree ??= event.worktree;
   open.interval.directory ??= event.directory;
@@ -68,7 +106,7 @@ function touch(open: OpenInterval, event: ActivityEvent): void {
 export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { intervals: Interval[]; active: { actor: string; kind: ActivityKind; start: number; lastAt: number }[] } {
   const intervals: Interval[] = [];
   const active = new Map<string, OpenInterval>();
-  const sessionContext = new Map<string, ActivityEvent>();
+  const sessionContext = new Map<string, ScopedEvent>();
   const sessionHints = new Map<string, SessionHint>();
   const turnContext = new Map<string, Interval>();
   const closed = new Set<string>();
@@ -83,7 +121,11 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
   };
   const unique = [...new Map(events.map((event) => [event.id, event])).values()];
   const sameTimeTerminals = new Map(unique.filter((event) => terminalEvents.has(event.type) && event.turn).map((event) => [`${streamKey(event)}:${event.at}`, event]));
-  for (const event of unique.sort((a, b) => a.at - b.at || priority(a) - priority(b))) {
+  for (const raw of unique.sort((a, b) => a.at - b.at || priority(a) - priority(b))) {
+    const sessionKey = `${raw.source}:${raw.session}`;
+    const reset = raw.type === "session.started" && ["startup", "clear", "reset", "fork"].includes(raw.startReason ?? "");
+    const context = reset ? undefined : sessionContext.get(sessionKey);
+    const event: ScopedEvent = raw.source === "desktop" ? raw : scopedEvent(raw, context);
     if (event.source === "desktop") {
       if (event.type === "human.active") {
         const sameContext = human && human.interval.session === event.session && human.interval.app === event.app && human.interval.repository === event.repository && human.interval.worktree === event.worktree
@@ -95,6 +137,7 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       } else if (event.type === "system.rebooted" || event.type === "system.suspended" || event.type === "system.resumed") {
         if (human) closeHuman(human.lastAt, "desktop interrupted");
       } else if (["human.idle", "monitor.paused"].includes(event.type)) closeHuman(event.at, "desktop inactive or paused");
+      else if (event.type === "human.unavailable" && human) closeHuman(human.lastAt, "desktop observation unavailable");
       if (event.type === "monitor.paused" || event.type === "system.rebooted") {
         for (const open of active.values()) close(open, event.type === "system.rebooted" ? open.lastAt : event.at, true, event.type === "system.rebooted" ? "system reboot; last activity observed" : "tracking paused");
         active.clear();
@@ -104,7 +147,6 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       }
       continue;
     }
-    const sessionKey = `${event.source}:${event.session}`;
     const key = streamKey(event);
     // Claude may omit turn IDs for subagent lifecycle events. Match their actor separately.
     const untaggedKey = streamKey({ ...event, turn: undefined });
@@ -113,7 +155,6 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       : event.type === "agent.completed" && active.has(untaggedKey) ? untaggedKey : undefined;
     const current = existingKey ? active.get(existingKey) : undefined;
     const removeCurrent = (): void => { if (existingKey) active.delete(existingKey); };
-    const context = sessionContext.get(sessionKey);
     const kind = event.agent ? "subagent" : "ai";
     if (event.type === "session.started") {
       if (event.startReason && event.startReason !== "compact") {
@@ -164,15 +205,22 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
         turnContext.delete(openKey);
         closed.add(openKey);
       }
-      const parent = event.type === "agent.started" ? [...active.values()].find((item) => item.actorIdentity === actorIdentity({ ...event, agent: undefined }))?.interval : undefined;
-      const fallback = parent ?? (context && !event.repository ? makeInterval(context, kind).interval : undefined);
+      const parent = event.type === "agent.started" ? [...active.values()].find((item) =>
+        item.actorIdentity === actorIdentity({ ...event, agent: undefined })
+        && (!event.turn || !item.interval.turn || event.turn === item.interval.turn)
+        && (!event.projectId || !item.interval.projectId || relatedWorkspace(item.interval, event)))?.interval : undefined;
+      const fallback = parent ?? (!event.agent && context && !raw.repository && !raw.worktree ? makeInterval(context, kind).interval : undefined);
       let attributed = event;
       if (event.type === "turn.started" && !event.agent) {
+        sessionContext.set(sessionKey, { ...event, candidates: event.candidates.filter((item) => item.source === "branch"), turn: undefined });
         const promptKeys = [...new Set(event.candidates.filter((candidate) => candidate.source === "prompt").map((candidate) => candidate.key))];
         const hint = sessionHints.get(sessionKey);
-        if (promptKeys.length === 1) sessionHints.set(sessionKey, { key: promptKeys[0]!, repository: event.repository, worktree: event.worktree, branch: event.branch });
+        if (promptKeys.length === 1) sessionHints.set(sessionKey, taskHint(promptKeys[0]!, event));
         else if (promptKeys.length > 1 || (hint && (hint.suspended || !sameWorkspace(hint, event)))) sessionHints.delete(sessionKey);
-        else if (hint) attributed = { ...event, candidates: uniqueCandidates([...event.candidates, { key: hint.key, source: "session" }]) };
+        else if (hint) {
+          if (event.repository) sessionHints.set(sessionKey, taskHint(hint.key, event));
+          attributed = { ...event, candidates: uniqueCandidates([...event.candidates, { key: hint.key, source: "session" }]) };
+        }
       }
       const opened = makeInterval(attributed, kind, fallback);
       active.set(key, opened);
@@ -180,20 +228,24 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
       continue;
     }
     if (event.type === "context.changed") {
-      sessionContext.set(sessionKey, event);
-      const hint = sessionHints.get(sessionKey);
+      if (!event.agent) sessionContext.set(sessionKey, { ...event, turn: undefined });
+      const hint = event.agent ? undefined : sessionHints.get(sessionKey);
       if (hint && !sameWorkspace(hint, event)) sessionHints.delete(sessionKey);
-      if (current && (event.worktree !== current.interval.worktree || (event.branch !== undefined && event.branch !== current.branch))) {
+      else if (hint && !hint.suspended && event.repository) sessionHints.set(sessionKey, taskHint(hint.key, event));
+      if (current && (event.worktree !== current.interval.worktree || (event.branch !== undefined && event.branch !== current.boundaryBranch))) {
         close(current, event.at, true, "context changed");
         removeCurrent();
-        active.set(key, makeInterval(event, current.interval.kind, undefined, true));
+        const next = makeInterval({ ...event, turn: event.turn ?? current.interval.turn }, current.interval.kind, undefined, true);
+        if (hint && sessionHints.has(sessionKey) && !hint.suspended) next.interval.candidates.push({ source: "session", key: hint.key });
+        active.set(existingKey ?? key, next);
+        turnContext.set(existingKey ?? key, next.interval);
       } else if (current) touch(current, event);
       continue;
     }
     if (event.type === "permission.requested") {
       if (current?.interval.kind === "waiting") { touch(current, event); continue; }
       if (current) { touch(current, event); close(current, event.at); removeCurrent(); }
-      active.set(key, makeInterval(event, "waiting", current?.interval, !current));
+      active.set(existingKey ?? key, makeInterval(event, "waiting", current?.interval, !current));
       continue;
     }
     if (terminalEvents.has(event.type)) {
@@ -212,9 +264,12 @@ export function reconstruct(events: ActivityEvent[], sampleSeconds = 15): { inte
         touch(current, event);
         close(current, event.at, event.type !== "activity.resumed", event.type !== "activity.resumed" ? "resume inferred from next activity" : undefined);
         removeCurrent();
-        active.set(key, makeInterval(event, kind, current.interval, event.type !== "activity.resumed"));
+        active.set(existingKey ?? key, makeInterval(event, kind, current.interval, event.type !== "activity.resumed"));
       } else if (current) touch(current, event);
-      else active.set(key, makeInterval(event, kind, turnContext.get(key) ?? (context ? makeInterval(context, kind).interval : undefined), true));
+      else {
+        const fallback = !event.agent && context && !event.repository && !event.worktree ? makeInterval(context, kind).interval : undefined;
+        active.set(key, makeInterval(event, kind, turnContext.get(key) ?? fallback, true));
+      }
     }
   }
   for (const open of active.values()) close(open, open.lastAt, true, "missing end; last observed activity");

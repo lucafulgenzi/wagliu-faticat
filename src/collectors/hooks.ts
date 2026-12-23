@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { atomicJson, isExcluded } from "../core/config.js";
 import type { Config, Paths } from "../core/config.js";
-import { candidatesFrom, uniqueCandidates, validateEvent } from "../core/events.js";
+import { candidatesFrom, jiraCandidate, uniqueCandidates, validateEvent } from "../core/events.js";
 import type { ActivityEvent, EventType } from "../core/types.js";
 import { gitContext } from "./git.js";
 import { invocation } from "../core/runtime.js";
@@ -27,7 +27,8 @@ export function normalizeHook(source: AgentSource, input: unknown, config: Confi
   if (config.paused || (typeof cwd === "string" && isExcluded(config, cwd))) return undefined;
   const git = gitContext(cwd, type === "tool.completed", now);
   if (isExcluded(config, git.repository) || isExcluded(config, git.worktree)) return undefined;
-  const candidates = uniqueCandidates([...git.candidates, ...(type === "turn.started" ? candidatesFrom(data.prompt, "prompt") : [])]);
+  const jira = type === "tool.completed" ? jiraCandidate(data.tool_name, data.tool_input) : undefined;
+  const candidates = uniqueCandidates([...git.candidates, ...(type === "turn.started" ? candidatesFrom(data.prompt, "prompt") : []), ...(jira ? [jira] : [])]);
   return validateEvent({
     id: randomUUID(), version: 1, at: now, source, type, session: data.session_id,
     startReason: type === "session.started" ? data.source : undefined,

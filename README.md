@@ -10,7 +10,7 @@ Il modello ammette sessioni concorrenti. Una giornata di otto ore può produrre 
 
 ## Stato del progetto
 
-Versione 0.4.4 con core MVP, server MCP locale, supervisione automatica, recupero durevole degli eventi, test property-based per la concorrenza, monitoraggio live e consuntivi raggruppati per repository o cartella. CLI e core sono verificati su Linux, con copertura automatizzata degli adapter, della persistenza e dei consuntivi. Il ciclo base dei due agenti è verificato tramite i client reali con provider simulati in locale. Rimane da verificare la copertura dei collettori grafici sulle piattaforme target.
+Versione di sviluppo 0.5.0 con core MVP, server MCP locale, supervisione automatica, recupero durevole degli eventi, test property-based per la concorrenza, monitoraggio live e consuntivi raggruppati per repository o cartella. CLI e core sono verificati su Linux, con copertura automatizzata degli adapter, della persistenza e dei consuntivi. Il ciclo base dei due agenti è verificato tramite i client reali con provider simulati in locale. La rielaborazione locale dei transcript è disponibile con `replay --transcripts`; le prove dei collettori grafici su tutte le piattaforme target restano da completare.
 
 - MVP con CLI, daemon locale, TypeScript, SQLite, Claude Code, Codex, Git, finestra attiva e rilevamento inattività.
 - Raccolta locale dei soli metadati necessari e conservazione illimitata per impostazione predefinita, con scadenza opzionale configurabile.
@@ -46,7 +46,7 @@ npm run build
 node dist/src/cli/main.js --help
 ```
 
-Le versioni pubblicate su npm sono installabili con `npm install -g wagliu-faticat`. Dal repository si può generare il pacchetto con `npm pack` e installare il tarball tramite `npm install -g ./wagliu-faticat-0.4.4.tgz`. La configurazione degli agenti e l'avvio del monitoraggio sono operazioni esplicite tramite `wagliu-faticat setup`. Vedere la [guida operativa](docs/usage.md).
+Le versioni pubblicate su npm sono installabili con `npm install -g wagliu-faticat`. Dal repository si può generare il pacchetto con `npm pack` e installare il tarball tramite `npm install -g ./wagliu-faticat-0.5.0.tgz`. La configurazione degli agenti e l'avvio del monitoraggio sono operazioni esplicite tramite `wagliu-faticat setup`. Vedere la [guida operativa](docs/usage.md).
 
 Verifica dello sviluppo con `npm run check`, `npm run lint`, `npm test` e `npm run coverage`. I test dei client nativi installati si eseguono esplicitamente con `npm run test:agents` e impiegano provider simulati su loopback.
 

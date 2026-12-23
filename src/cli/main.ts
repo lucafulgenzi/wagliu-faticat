@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { loadConfig, paths } from "../core/config.js";
 import type { Config } from "../core/config.js";
-import { computeReport, csv, duration, period, projectName } from "../core/report.js";
+import { computeReport, csv, duration, elapsed, period, projectName } from "../core/report.js";
 import type { Report } from "../core/report.js";
 import { normalizeHook, installHooks } from "../collectors/hooks.js";
 import type { AgentSource } from "../collectors/hooks.js";
@@ -37,7 +37,7 @@ Usage:
   wagliu-faticat doctor [--json]
   wagliu-faticat today|week|month [--date YYYY-MM-DD] [--approved] [--by-project] [--json]
   wagliu-faticat review [--period today|week|month] [--date YYYY-MM-DD] [--all] [--json]
-  wagliu-faticat replay [--dry-run | --apply [--expect PLAN_ID]] [--all | --period today|week|month] [--date YYYY-MM-DD] [--agent claude|codex|all] [--session SESSION_ID] [--json]
+  wagliu-faticat replay [--dry-run | --apply [--expect PLAN_ID]] [--all | --period today|week|month] [--date YYYY-MM-DD] [--agent claude|codex|all] [--session SESSION_ID] [--transcripts] [--json]
   wagliu-faticat approve [--period today|week|month] [--date YYYY-MM-DD]
   wagliu-faticat export [--period today|week|month] [--date YYYY-MM-DD] [--format csv|json] [--approved] [--by-project]
   wagliu-faticat assign <interval-id> [--issue APP-123] [--project APP] [--organization NAME]
@@ -67,7 +67,7 @@ function agentSources(value: string): AgentSource[] {
 function showReport(report: Report): void {
   console.log(`Period: ${new Date(report.range.start).toLocaleDateString()} – ${new Date(report.range.end - 1).toLocaleDateString()}`);
   console.table(report.rows.map((row) => ({ organization: row.organization ?? "—", project: row.project ?? row.projectName ?? "—", issue: row.issue ?? "—", human: duration(row.human), ai: duration(row.ai), waiting: duration(row.waiting), subagent: duration(row.subagent), total: duration(row.total) })));
-  console.log(`Assigned: ${duration(report.totalMs)}  |  Unassigned: ${duration(report.unassignedMs)}  |  Elapsed: ${duration(report.elapsedMs)}  |  Review: ${report.reviewCount}`);
+  console.log(`Assigned: ${duration(report.totalMs)}  |  Unassigned: ${duration(report.unassignedMs)}  |  Cumulative: ${duration(report.cumulativeMs ?? report.totalMs + report.unassignedMs)}  |  Selected elapsed: ${duration(report.selectedElapsedMs ?? elapsed(report.intervals.filter((item) => item.selected)))}  |  Observed elapsed: ${duration(report.elapsedMs)}  |  Review: ${report.reviewCount}`);
 }
 function showReview(report: Report, includeAll: boolean): void {
   const intervals = includeAll ? report.intervals : report.intervals.filter((item) => !item.excluded && (!item.issue || item.quality === "estimated" || item.confidence === "medium"));
@@ -107,7 +107,7 @@ async function main(args: string[]): Promise<void> {
     format: { type: "string", default: "csv" }, issue: { type: "string" }, project: { type: "string" }, organization: { type: "string" },
     at: { type: "string" }, first: { type: "string" }, second: { type: "string" }, start: { type: "string" }, end: { type: "string" },
     interval: { type: "string" }, count: { type: "string" }, "by-project": { type: "boolean" }, "dry-run": { type: "boolean" }, apply: { type: "boolean" }, session: { type: "string" }, expect: { type: "string" },
-    agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, "read-only": { type: "boolean" }, all: { type: "boolean" },
+    agent: { type: "string" }, path: { type: "string" }, kind: { type: "string" }, "no-start": { type: "boolean" }, autostart: { type: "boolean" }, "read-only": { type: "boolean" }, all: { type: "boolean" }, transcripts: { type: "boolean" },
   } });
   const [command, sub, third, fourth] = positionals;
   const location = paths();
@@ -180,7 +180,7 @@ async function main(args: string[]): Promise<void> {
       if (values.all && (values.period || values.date)) throw new Error("Choose --all or a date period");
       if (values.expect !== undefined && !values.apply) throw new Error("--expect requires --apply");
       const action = values.apply ? (values.expect === undefined ? "replay.apply" : "replay.applyChecked") : "replay.preview";
-      const replay = await call(location, action, { all: values.all, range: values.all ? undefined : timeRange(), agent: values.agent, session: values.session, expect: values.expect }) as ReplayResult;
+      const replay = await call(location, action, { all: values.all, range: values.all ? undefined : timeRange(), agent: values.agent, session: values.session, expect: values.expect, transcripts: values.transcripts }) as ReplayResult;
       if (values.json) json(replay);
       else {
         console.log(`${replay.dryRun ? "Preview" : "Applied"}: ${replay.eligible} eligible intervals, ${replay.changes.length} attribution changes, ${replay.applied} persisted`);
@@ -188,10 +188,15 @@ async function main(args: string[]): Promise<void> {
           console.log(`${replay.summary.affectedSessions} affected sessions | New issue: ${replay.summary.resolved} | Reassigned: ${replay.summary.reassigned} | Removed issue: ${replay.summary.removed} | Metadata only: ${replay.summary.metadataOnly}`);
           console.log(`Newly assigned work: ${duration(replay.summary.newlyAssignedMs)}`);
         }
+        if (replay.transcripts) {
+          const native = replay.transcripts;
+          console.log(`Transcript evidence: ${native.matchedSessions}/${native.sessions} sessions, ${native.matchedIntervals} intervals`);
+          console.log(`Matched hook time: ${duration(native.matchedMs)} | Native turn time: ${duration(native.transcriptMs)} | Overlap: ${duration(native.overlapMs)}`);
+        }
         if (replay.dryRun && replay.planId) console.log(`Replay plan: ${replay.planId}`);
         if (replay.changes.length) console.table(replay.changes.map((item) => ({
           source: item.source, start: new Date(item.start).toLocaleString(), duration: duration(item.durationMs),
-          before: item.before.issue ?? item.before.project ?? "—", after: item.after.issue ?? item.after.project ?? "—", confidence: item.after.confidence,
+          before: item.before.issue ?? item.before.project ?? item.before.projectName ?? "—", after: item.after.issue ?? item.after.project ?? item.after.projectName ?? "—", confidence: item.after.confidence,
         })));
         console.log(`Assigned: ${duration(replay.before.totalMs)} → ${duration(replay.after.totalMs)} | Unassigned: ${duration(replay.before.unassignedMs)} → ${duration(replay.after.unassignedMs)}`);
       }
@@ -199,7 +204,7 @@ async function main(args: string[]): Promise<void> {
     }
     case "today": case "week": case "month": case "review": case "export": {
       const range = timeRange(command === "review" || command === "export" ? values.period : command);
-      const result = await call(location, values.approved ? "approved" : "report", range) as Report | { report: Report } | null;
+      const result = await call(location, values.approved ? "approved" : "report", { ...range, projection: "native" }) as Report | { report: Report } | null;
       if (!result) throw new Error("No approved consuntivo for this period");
       const base = "report" in result ? result.report : result;
       const report = values["by-project"] ? computeReport(base.intervals, base.range, base.policy, "project") : base;

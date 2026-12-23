@@ -1,6 +1,6 @@
 {
   "name": "wagliu-faticat",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Local-first time tracking for human and AI development activity",
   "keywords": [
     "time-tracking",
@@ -37,11 +37,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js dist/test/concurrency.test.js dist/test/recovery.test.js",
+    "test": "npm run build && node --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js dist/test/concurrency.test.js dist/test/recovery.test.js dist/test/attribution.test.js dist/test/transcripts.test.js dist/test/wayland.test.js",
     "prepack": "npm run build",
     "test:agents": "npm run build && WAGLIU_NATIVE_TESTS=1 node --test dist/test/agent-native.test.js",
     "lint": "eslint src test scripts",
-    "coverage": "npm run build && mkdir -p coverage && node --experimental-test-coverage --test-coverage-include=\"dist/src/**\" --test-coverage-lines=80 --test-coverage-branches=65 --test-coverage-functions=80 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js dist/test/concurrency.test.js dist/test/recovery.test.js",
+    "coverage": "npm run build && mkdir -p coverage && node --experimental-test-coverage --test-coverage-include=\"dist/src/**\" --test-coverage-lines=80 --test-coverage-branches=65 --test-coverage-functions=80 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test dist/test/core.test.js dist/test/cli.test.js dist/test/mcp.test.js dist/test/doctor.test.js dist/test/concurrency.test.js dist/test/recovery.test.js dist/test/attribution.test.js dist/test/transcripts.test.js dist/test/wayland.test.js",
     "benchmark": "npm run build && node dist/scripts/benchmark.js",
     "build:binary": "npm run build && node dist/scripts/build-binary.js",
     "test:binary": "node dist/scripts/test-binary.js",

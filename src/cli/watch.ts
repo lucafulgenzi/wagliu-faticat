@@ -29,7 +29,7 @@ async function snapshot(location: Paths, byProject: boolean) {
   // A stopped or recovering daemon must not be started or acquired by the watcher.
   let report: Report | undefined;
   if (status.running) {
-    try { report = await request(location.socket, { action: "report", data: period("today") }) as Report; }
+    try { report = await request(location.socket, { action: "report", data: { ...period("today"), projection: "native" } }) as Report; }
     catch (error) {
       if (!daemonUnavailable(error) && !interruptedTransport(error)) throw error;
       status = await daemonStatus(location) as Status;
@@ -55,7 +55,7 @@ async function snapshot(location: Paths, byProject: boolean) {
         selected: matched?.selected,
       };
     }),
-    totals: totals && { assignedMs: totals.totalMs, unassignedMs: totals.unassignedMs, elapsedMs: totals.elapsedMs, rows: totals.rows },
+    totals: totals && { assignedMs: totals.totalMs, unassignedMs: totals.unassignedMs, cumulativeMs: totals.cumulativeMs ?? totals.totalMs + totals.unassignedMs, elapsedMs: totals.elapsedMs, selectedElapsedMs: totals.selectedElapsedMs, rows: totals.rows },
     recovery: status.recovery && { restartCount: status.recovery.restartCount },
     queue: status.queue,
   };
@@ -80,7 +80,7 @@ function display(value: Snapshot): void {
     organization: row.organization ?? "—", project: row.project ?? row.projectName ?? "—", issue: row.issue ?? "—",
     human: duration(row.human), ai: duration(row.ai), waiting: duration(row.waiting), subagent: duration(row.subagent), total: duration(row.total),
   })));
-  console.log(`Assigned: ${duration(value.totals.assignedMs)} | Unassigned: ${duration(value.totals.unassignedMs)} | Elapsed: ${duration(value.totals.elapsedMs)}`);
+  console.log(`Assigned: ${duration(value.totals.assignedMs)} | Unassigned: ${duration(value.totals.unassignedMs)} | Cumulative: ${duration(value.totals.cumulativeMs)} | Selected elapsed: ${duration(value.totals.selectedElapsedMs ?? value.totals.elapsedMs)} | Observed elapsed: ${duration(value.totals.elapsedMs)}`);
 }
 
 export async function watch(location: Paths, options: { interval?: string; count?: string; json?: boolean; byProject?: boolean }): Promise<void> {

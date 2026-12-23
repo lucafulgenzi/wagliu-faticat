@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { computeReport, period, projectName } from "../core/report.js";
+import { computeReport, elapsed, period, projectName } from "../core/report.js";
 import type { Report } from "../core/report.js";
 import type { Paths } from "../core/config.js";
 import { loadConfig } from "../core/config.js";
@@ -39,7 +39,7 @@ function result(value: Record<string, unknown>) {
 
 async function getReport(location: Paths, input: ReportInput): Promise<{ report: Report; approval?: { id: number; approvedAt: number } }> {
   const range = period(input.period, input.date);
-  const data = await callService(location, input.approved ? "approved" : "report", range) as Report | Approval | null;
+  const data = await callService(location, input.approved ? "approved" : "report", { ...range, projection: "native" }) as Report | Approval | null;
   if (!data) throw new Error("No approved timesheet for this period. Request a draft or approve the period explicitly.");
   const approval = "report" in data ? { id: data.id, approvedAt: data.approvedAt } : undefined;
   const report = "report" in data ? data.report : data;
@@ -50,7 +50,8 @@ async function getReport(location: Paths, input: ReportInput): Promise<{ report:
 function summarize(report: Report, limit: number, offset: number): Record<string, unknown> {
   return {
     range: report.range, timezone: report.timezone, durationUnit: "milliseconds", policy: report.policy,
-    totalMs: report.totalMs, unassignedMs: report.unassignedMs, elapsedMs: report.elapsedMs, reviewCount: report.reviewCount,
+    totalMs: report.totalMs, unassignedMs: report.unassignedMs, cumulativeMs: report.cumulativeMs ?? report.totalMs + report.unassignedMs,
+    elapsedMs: report.elapsedMs, selectedElapsedMs: report.selectedElapsedMs ?? elapsed(report.intervals.filter((item) => item.selected)), reviewCount: report.reviewCount,
     rows: report.rows.slice(offset, offset + limit).map((row) => ({
       issue: row.issue, project: row.project, organization: row.organization, projectName: row.projectName,
       humanMs: row.human, aiMs: row.ai, waitingMs: row.waiting, subagentMs: row.subagent, totalMs: row.total,
@@ -63,7 +64,7 @@ function visibleActivity(item: ResolvedInterval) {
   return {
     intervalId: item.id, source: item.source, sessionId: item.session, start: new Date(item.start).toISOString(), end: new Date(item.end).toISOString(),
     durationMs: item.end - item.start, kind: item.kind, issue: item.issue, project: item.project, organization: item.organization, projectName: projectName(item),
-    confidence: item.confidence, quality: item.quality, selected: item.selected, excluded: item.excluded ?? false, candidates: item.candidates,
+    confidence: item.confidence, quality: item.quality, selected: item.selected, excluded: item.excluded ?? false, candidates: item.candidates, relatedIssues: item.transcript?.relatedIssues,
   };
 }
 

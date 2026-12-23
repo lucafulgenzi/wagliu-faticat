@@ -3,12 +3,14 @@ import { resolve, posix } from "node:path";
 import { editConfig, loadConfig, saveConfig, validateConfig } from "../core/config.js";
 import type { Paths } from "../core/config.js";
 import { reconstruct } from "../core/intervals.js";
-import { applyCorrections, assignment, computeReport, isWholeIgnore, period } from "../core/report.js";
+import { applyCorrections, assignment, computeReport, isWholeIgnore, period, projectName } from "../core/report.js";
 import type { ActivityKind, Assignment, Correction, Interval, Range, ResolvedInterval, SessionAssignment } from "../core/types.js";
 import type { AttributionPolicy, Report } from "../core/report.js";
 import type { Store } from "../storage/store.js";
 import type { Request } from "./ipc.js";
 import { drain, purgeQueue, queueStatus } from "./queue.js";
+import { reconcileTranscripts } from "../collectors/transcripts.js";
+import type { TranscriptLocations, TranscriptReplay } from "../collectors/transcripts.js";
 
 function object(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected request data");
@@ -51,13 +53,14 @@ function eventId(intervalId: string): string {
 }
 
 type CorrectionTarget = { raw: Interval; automatic: ResolvedInterval; effective: ResolvedInterval; edits: Correction[]; ignored: boolean; segment?: { interval: ResolvedInterval; index?: number } };
-type Attribution = Pick<ResolvedInterval, "issue" | "project" | "organization" | "confidence">;
+type Attribution = Pick<ResolvedInterval, "issue" | "project" | "organization" | "confidence" | "projectId"> & { projectName?: string; relatedIssues?: string[] };
 export type ReplayResult = {
   dryRun: boolean; range: Range; agent: string; session?: string; eligible: number; applied: number; planId: string;
   changes: { id: string; source: Interval["source"]; sessionId: string; start: number; end: number; durationMs: number; kind: ActivityKind; selected: boolean; before: Attribution; after: Attribution }[];
   summary: { affectedSessions: number; resolved: number; reassigned: number; removed: number; metadataOnly: number; newlyAssignedMs: number };
-  before: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "rows">;
-  after: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "rows">;
+  transcripts?: Omit<TranscriptReplay, "hints">;
+  before: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "selectedElapsedMs" | "cumulativeMs" | "rows">;
+  after: Pick<Report, "totalMs" | "unassignedMs" | "elapsedMs" | "selectedElapsedMs" | "cumulativeMs" | "rows">;
 };
 
 function historicalRange(intervals: Interval[]): Range {
@@ -87,8 +90,23 @@ function summarizeReplay(changes: ReplayResult["changes"]): ReplayResult["summar
   return summary;
 }
 
+/** Older long-lived MCP clients perform project grouping locally using the repository field. */
+function clientReport(report: Report, native: boolean): Report {
+  if (native) return report;
+  return {
+    ...report,
+    intervals: report.intervals.map((item) => item.projectId ? {
+      ...item,
+      observedRepository: item.repository,
+      observedWorktree: item.worktree,
+      repository: item.projectId,
+      worktree: item.projectId,
+    } : item),
+  };
+}
+
 export class Service {
-  constructor(private readonly store: Store, private readonly location: Paths, private readonly desktopStatus: () => string = () => "unavailable") {}
+  constructor(private readonly store: Store, private readonly location: Paths, private readonly desktopStatus: () => string = () => "unavailable", private readonly transcriptLocations?: TranscriptLocations) {}
 
   private activities(time?: Range): Interval[] {
     const sampleSeconds = loadConfig(this.location).sampleSeconds;
@@ -102,7 +120,12 @@ export class Service {
       if (at === undefined || unique.has(sourceId)) continue;
       for (const event of this.store.events({ start: Math.max(0, at - padding), end: at + padding })) unique.set(event.id, event);
     }
-    return [...reconstruct([...unique.values()], sampleSeconds).intervals, ...this.store.manual()];
+    const hints = this.store.transcriptHints();
+    const reconstructed = reconstruct([...unique.values()], sampleSeconds).intervals.map((interval) => {
+      const transcript = hints.get(interval.id);
+      return transcript ? { ...interval, transcript } : interval;
+    });
+    return [...reconstructed, ...this.store.manual()];
   }
   private rawInterval(id: string): Interval {
     drain(this.location, this.store);
@@ -167,6 +190,7 @@ export class Service {
   private replay(input: unknown, apply: boolean, checked = false): ReplayResult {
     const data = object(input);
     if (data.all !== undefined && typeof data.all !== "boolean") throw new Error("Invalid all-history option");
+    if (data.transcripts !== undefined && typeof data.transcripts !== "boolean") throw new Error("Invalid transcript replay option");
     if (data.all && data.range !== undefined) throw new Error("Choose all history or a date period");
     const requested = data.all ? undefined : range(data.range);
     const agent = data.agent ?? "all";
@@ -186,20 +210,26 @@ export class Service {
     const before = computeReport(original, time, counting);
     const visible = new Set(before.intervals.map((item) => item.id.split("/")[0]!));
     const eligible = new Set(intervals.filter((item) => visible.has(item.id) && !current(item)).map((item) => item.id));
-    const after = computeReport(applyCorrections(intervals, rules, corrections, assignments, (item) => current(item) || eligible.has(item.id)), time, counting);
+    const transcriptReplay = data.transcripts ? reconcileTranscripts(intervals.filter((item) => visible.has(item.id)), time, this.transcriptLocations) : undefined;
+    const savedHints = new Map(intervals.map((item) => [item.id, item.transcript]));
+    const hints = new Map([...transcriptReplay?.hints ?? []].filter(([id, hint]) => JSON.stringify(hint) !== JSON.stringify(savedHints.get(id))));
+    const proposed = intervals.map((item) => hints.has(item.id) ? { ...item, transcript: hints.get(item.id) } : item);
+    const after = computeReport(applyCorrections(proposed, rules, corrections, assignments, (item) => current(item) || eligible.has(item.id) || hints.has(item.id)), time, counting);
     const previous = new Map(before.intervals.map((item) => [item.id, item]));
-    const fields = (item: ResolvedInterval) => ({ issue: item.issue, project: item.project, organization: item.organization, confidence: item.confidence });
+    const fields = (item: ResolvedInterval) => ({ issue: item.issue, project: item.project, organization: item.organization, confidence: item.confidence, projectId: item.projectId, projectName: projectName(item), relatedIssues: item.transcript?.relatedIssues });
     const changes = after.intervals.flatMap((item) => {
       const old = previous.get(item.id);
       if (!old || JSON.stringify(fields(old)) === JSON.stringify(fields(item))) return [];
       return [{ id: item.id, source: item.source, sessionId: item.session, start: item.start, end: item.end, durationMs: item.end - item.start, kind: item.kind, selected: item.selected, before: fields(old), after: fields(item) }];
     });
     // Hash only the historical plan so unrelated new activity does not invalidate an all-history preview.
-    const planId = createHash("sha256").update(JSON.stringify({ scope: requested ?? "all", agent, session, eligible: [...eligible].sort(), changes })).digest("hex");
+    const planId = createHash("sha256").update(JSON.stringify({ scope: requested ?? "all", agent, session, eligible: [...eligible].sort(), hints: [...hints].sort(([a], [b]) => a.localeCompare(b)), changes })).digest("hex");
     if (expected !== undefined && expected !== planId) throw new Error("Replay preview changed; run a new dry-run before applying");
-    const summary = (report: Report) => ({ totalMs: report.totalMs, unassignedMs: report.unassignedMs, elapsedMs: report.elapsedMs, rows: report.rows });
-    const applied = apply ? this.store.markAttributionReplayed([...eligible]) : 0;
-    return { dryRun: !apply, range: time, agent, session, eligible: eligible.size, applied, planId, changes, summary: summarizeReplay(changes), before: summary(before), after: summary(after) };
+    const summary = (report: Report) => ({ totalMs: report.totalMs, unassignedMs: report.unassignedMs, elapsedMs: report.elapsedMs, selectedElapsedMs: report.selectedElapsedMs, cumulativeMs: report.cumulativeMs, rows: report.rows });
+    const affected = new Set([...eligible, ...hints.keys()]);
+    const applied = apply ? this.store.markAttributionReplayed([...eligible], hints) : 0;
+    const transcripts = transcriptReplay && { sessions: transcriptReplay.sessions, matchedSessions: transcriptReplay.matchedSessions, matchedIntervals: transcriptReplay.matchedIntervals, matchedMs: transcriptReplay.matchedMs, transcriptMs: transcriptReplay.transcriptMs, overlapMs: transcriptReplay.overlapMs };
+    return { dryRun: !apply, range: time, agent, session, eligible: affected.size, applied, planId, changes, summary: summarizeReplay(changes), transcripts, before: summary(before), after: summary(after) };
   }
 
   handle(message: Request): unknown {
@@ -233,7 +263,7 @@ export class Service {
         this.store.setSessionAssignment(source, sessionId, value);
         return { source, sessionId, assignment: value };
       }
-      case "report": return this.report(range(message.data));
+      case "report": return clientReport(this.report(range(message.data)), object(message.data).projection === "native");
       case "replay.preview": return this.replay(message.data, false);
       case "replay.apply": return this.replay(message.data, true);
       case "replay.applyChecked": return this.replay(message.data, true, true);

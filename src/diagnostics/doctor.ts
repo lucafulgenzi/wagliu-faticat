@@ -58,7 +58,7 @@ function checkDesktop(config: Config): Check[] {
   const idleTools = mac ? ["ioreg"] : wayland ? ["swayidle", "gdbus", "qdbus6"] : ["xprintidle", "gdbus", "qdbus6"];
   const candidates = (names: string[]) => names.filter((name) => executableAvailable(name));
   const window = candidates(windowTools);
-  const idle = candidates(idleTools);
+  const idle = [...(wayland ? ["native ext_idle_notifier_v1"] : []), ...candidates(idleTools)];
   const environment = mac ? "macOS" : wayland ? "Wayland" : "X11 or headless";
   return [
     { id: "desktop.window", status: window.length || config.activityWatch ? "info" : "warning", message: `${environment}: window candidates ${window.join(", ") || "none"}${config.activityWatch ? "; ActivityWatch enabled" : ""}` },

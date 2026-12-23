@@ -30,7 +30,7 @@ La registrazione è separata dall'installazione degli hook e mantiene i normali 
 
 La modalità di sola lettura espone i primi quattro strumenti. Le assegnazioni manuali di singoli intervalli prevalgono su quelle di sessione, che a loro volta prevalgono sulle inferenze automatiche. Le revisioni approvate in precedenza restano disponibili con i valori originali. I tool di scrittura descrivono esplicitamente la necessità di una richiesta dell'utente. L'approvazione è locale, senza invio di worklog a Jira.
 
-Le durate restituite utilizzano millisecondi, con intervalli indicati in timestamp ISO UTC. Le aggregazioni utilizzano la timezone locale del server. Il campo `projectName` identifica il repository o la cartella con il solo nome locale. I risultati contengono i metadati necessari e omettono percorsi di repository, titoli di finestre e testi integrali dei prompt.
+Le durate restituite utilizzano millisecondi, con intervalli indicati in timestamp ISO UTC. Le aggregazioni utilizzano la timezone locale del server. Il campo `projectName` identifica il progetto locale raggruppando le cartelle di lavoro correlate. `totalMs` è il tempo attribuito a issue, `unassignedMs` il tempo selezionato senza issue, `cumulativeMs` la loro somma. `selectedElapsedMs` rappresenta l’unione temporale degli intervalli selezionati; `elapsedMs` comprende anche le osservazioni escluse dalla policy. `relatedIssues` indica le task condivise lasciate da revisionare. I risultati contengono i metadati necessari e omettono percorsi di repository, titoli di finestre e testi integrali dei prompt.
 
 ## Esempi di richieste agli agenti
 

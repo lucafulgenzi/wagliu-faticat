@@ -1,4 +1,4 @@
-# Guida operativa — wagliu-faticat 0.4.4
+# Guida operativa — wagliu-faticat 0.5.0
 
 ## Installazione locale
 
@@ -17,7 +17,7 @@ Dal repository:
 npm ci
 npm run build
 npm pack
-npm install -g ./wagliu-faticat-0.4.4.tgz
+npm install -g ./wagliu-faticat-0.5.0.tgz
 wagliu-faticat --help
 ```
 
@@ -51,11 +51,11 @@ Per impostazione predefinita il monitor desktop è abilitato all'avvio del daemo
 | Ambiente | Adapter implementati | Dipendenze o limitazioni |
 |---|---|---|
 | Linux X11 | `xprop` per finestra e `xprintidle` per inattività | Strumenti disponibili nell'ambiente desktop. |
-| Linux Wayland | KWin tramite `kdotool`, idle tramite Mutter DBus quando disponibile, oppure `swayidle` | La copertura dipende dal compositor e dagli strumenti installati. [kdotool](https://github.com/jinliu/kdotool), [swayidle](https://github.com/swaywm/swayidle) |
+| Linux Wayland | KWin tramite `kdotool`, inattività tramite protocollo nativo `ext_idle_notifier_v1`, Mutter/KDE DBus o `swayidle` | La copertura dipende dal compositor e dagli strumenti installati. [kdotool](https://github.com/jinliu/kdotool), [swayidle](https://github.com/swaywm/swayidle) |
 | macOS | `osascript` per applicazione/finestra e `ioreg` per idle | L'OS può richiedere permessi di accessibilità/automazione. Da verificare su macchina macOS reale. |
 | ActivityWatch | Lettura opzionale delle ultime attività window/AFK dal server locale | Abilitazione con `wagliu-faticat config set activityWatch true`. Richiede watcher funzionanti sul dispositivo. |
 
-`status` indica esplicitamente se finestra e inattività sono osservabili. Quando non esiste un segnale di inattività attendibile, il collector evita di inferire presenza umana. Gli hook degli agenti continuano a funzionare indipendentemente dal monitoraggio grafico.
+`status` indica esplicitamente se finestra e inattività sono osservabili. Il collector recupera i parametri grafici mancanti dal gestore systemd dell’utente. Quando il segnale di inattività è indisponibile registra `human.unavailable` e chiude l’intervallo all’ultima osservazione. Gli hook degli agenti continuano a funzionare indipendentemente dal monitoraggio grafico.
 
 ## Rendicontazione e revisione
 
@@ -116,7 +116,7 @@ wagliu-faticat projects remove /workspace/gestionale --path packages/api
 
 Un riferimento a una issue può provenire da prompt, branch, commit recente o finestra. Solo i riferimenti necessari vengono conservati. I conflitti e le attività associate solamente a un progetto possono essere corretti durante la revisione.
 
-Un singolo riferimento esplicito nel prompt ha priorità sul branch e sui commit. I turni successivi della stessa chat senza nuovi riferimenti possono ereditare tale issue con confidenza media quando repository, cartella e branch coincidono. Una nuova chat, un cambio di contesto incompatibile o più issue esplicite interrompono l'inferenza precedente. La riapertura della stessa chat mantiene il riferimento quando il contesto coincide; il passaggio a un branch che conferma tale issue non introduce un conflitto. Le assegnazioni manuali di sessione e intervallo mantengono la priorità.
+Un riferimento esplicito nel prompt ha priorità sulle citazioni incidentali, sul branch e sui commit. Un’operazione Jira con un identificativo strutturato fornisce un’ulteriore evidenza, senza conservare il corpo della chiamata. I turni della stessa chat possono ereditare la task attraversando repository correlati e cartelle temporanee. Una nuova chat, un checkout incompatibile o più task esplicite richiedono una nuova attribuzione. Le assegnazioni manuali di sessione e intervallo mantengono la priorità.
 
 ## Rielaborazione dello storico degli hook
 
@@ -128,11 +128,13 @@ wagliu-faticat replay --apply --period today --agent claude
 wagliu-faticat replay --dry-run --date 2026-12-20 --agent claude --session SESSION_ID --json
 wagliu-faticat replay --all --dry-run
 wagliu-faticat replay --all --apply --expect PLAN_ID
+wagliu-faticat replay --all --transcripts --dry-run
+wagliu-faticat replay --all --transcripts --apply --expect PLAN_ID
 ```
 
-Il replay opera sul registro persistente degli hook e conserva eventi originali, durate, correzioni manuali e revisioni approvate. Gli eventi mai acquisiti e i prompt integrali non sono disponibili per la rielaborazione. Le attività nuove utilizzano subito il criterio aggiornato; quelle esistenti prima della migrazione conservano l'attribuzione precedente fino al replay. L'applicazione è idempotente e riguarda l'intero intervallo selezionato, anche quando supera il confine del periodo richiesto.
+Il replay opera sul registro persistente degli hook e conserva eventi originali, durate, correzioni manuali e revisioni approvate. Con `--transcripts` vengono consultati anche i transcript originali locali di Claude e Codex, per le sessioni già registrate. Il motore ricostruisce le richieste effettive, gli obiettivi dei subagenti, le operazioni Jira strutturate, i progetti e il tempo nativo confrontabile con gli intervalli degli hook. I testi vengono elaborati in memoria e non vengono salvati nell’archivio. I casi ambigui rimangono a livello di progetto. Il nuovo criterio degli hook è utilizzato anche in tempo reale; la riconciliazione dei transcript storici richiede il replay esplicito, mentre le revisioni approvate conservano i valori originali. L'applicazione è idempotente e riguarda l'intero intervallo selezionato, anche quando supera il confine del periodo richiesto.
 
-Con `--all` la rielaborazione analizza l'intero archivio disponibile, anche su più periodi. Il riepilogo distingue nuove associazioni, riassegnazioni, rimozioni di issue e variazioni dei soli metadati. L'anteprima restituisce un `planId`; passandolo a `--apply --expect` l'applicazione si interrompe se le modifiche previste non coincidono più. Le nuove attività indipendenti dal piano storico non invalidano l'anteprima.
+Con `--all` la rielaborazione analizza l'intero archivio disponibile, anche su più periodi. Il riepilogo distingue nuove associazioni, riassegnazioni, rimozioni di issue e variazioni dei soli metadati. L'anteprima restituisce un `planId`; passandolo a `--apply --expect` l'applicazione si interrompe se le modifiche previste non coincidono più. Le modifiche agli intervalli in corso o ai transcript possono invalidare l’anteprima; in quel caso occorre generarla nuovamente. Il replay dei transcript aggiorna solo associazioni derivate e lascia le durate osservate e le revisioni approvate intatte. Se un transcript è assente, il registro degli hook rimane l’unica evidenza.
 
 Le regole `projects set` possono identificare anche una cartella senza Git. In quel caso si usa la cartella di lavoro esatta, normalizzata sul filesystem. Se l'agente non comunica alcuna cartella, l'attività rimane senza contesto di progetto.
 
